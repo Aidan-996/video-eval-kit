@@ -93,6 +93,7 @@ class JudgeConfig(BaseModel):
     timeout: float = 120.0
     max_retries: int = 2
     repeats: int = 1  # number of independent judge samples per video/comparison
+    max_concurrency: int | None = None  # optional cap on concurrent judge calls
     price_per_call: float | None = None  # optional USD per score/compare call, for cost estimates
 
     @field_validator("api_key")

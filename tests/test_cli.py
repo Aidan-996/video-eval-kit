@@ -41,6 +41,13 @@ def test_version_command():
     assert "video-eval-kit" in res.output
 
 
+def test_validate_command(tmp_path):
+    cfg = _write_cfg(tmp_path)
+    res = runner.invoke(app, ["validate", "-c", str(cfg)])
+    assert res.exit_code == 0
+    assert "环境检查通过" in res.output
+
+
 def test_cli_mock_pipeline(tmp_path):
     cfg = _write_cfg(tmp_path)
 

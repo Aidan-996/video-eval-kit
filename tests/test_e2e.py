@@ -105,9 +105,13 @@ def test_scoring_preflight_fails_when_ffmpeg_missing(tmp_path, monkeypatch):
 def test_dry_run_and_max_calls_for_score_and_battle(tmp_path):
     cfg = load_config(_write_cfg(tmp_path))
     asyncio.run(run_generation(cfg, limit=2))
+    cfg.judge.price_per_call = 0.1
+    cfg.judge.repeats = 2
 
     s = asyncio.run(run_scoring(cfg, limit=2, dry_run=True, max_calls=2))
     assert s["planned"] == 6 and s["scored"] == 0 and s["skipped"] == 0
+    assert s["judge_calls"] == 12
+    assert s["cost_estimate"] == 1.2
 
     s2 = asyncio.run(run_scoring(cfg, limit=2, max_calls=2))
     assert s2["scored"] == 2 and s2["remaining"] == 4

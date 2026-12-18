@@ -265,8 +265,9 @@ async def run_scoring(
                 jobs.append(gen)
 
         summary["planned"] = len(jobs)
+        summary["judge_calls"] = len(jobs) * cfg.judge.repeats
         if cfg.judge.price_per_call:
-            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * len(jobs), 4)
+            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * summary["judge_calls"], 4)
         if dry_run or not jobs:
             return summary
 
@@ -283,7 +284,8 @@ async def run_scoring(
             require_ffmpeg_for(_require_video_path(gen))
 
         judge = build_judge(cfg.judge)
-        sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
+        judge_limit = cfg.judge.max_concurrency or cfg.run.concurrency
+        sem = asyncio.Semaphore(max(1, min(cfg.run.concurrency, judge_limit)))
 
         async def _one(gen: Generation) -> None:
             async with sem:
@@ -455,8 +457,9 @@ async def run_pairwise(
             cfg.run.seed,
         )
         summary["planned"] = len(pairs)
+        summary["judge_calls"] = len(pairs) * cfg.judge.repeats
         if cfg.judge.price_per_call:
-            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * len(pairs), 4)
+            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * summary["judge_calls"], 4)
         if dry_run or not pairs:
             return summary
 
@@ -474,7 +477,8 @@ async def run_pairwise(
             require_ffmpeg_for(_require_video_path(gens[(mb, p.id)]))
 
         judge = build_judge(cfg.judge)
-        sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
+        judge_limit = cfg.judge.max_concurrency or cfg.run.concurrency
+        sem = asyncio.Semaphore(max(1, min(cfg.run.concurrency, judge_limit)))
         new_votes: list[dict[str, Any]] = []
 
         async def _one(p: Prompt, ma: str, mb: str, swap: bool) -> None:
