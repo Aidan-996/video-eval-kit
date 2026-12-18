@@ -72,6 +72,17 @@ def _hash16(obj: Any) -> str:
     return hashlib.sha256(_stable_json(obj).encode("utf-8")).hexdigest()[:16]
 
 
+def _file_sha(path: str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()[:16]
+    except OSError:
+        return None
+
+
 def adapter_fingerprint(model_cfg) -> str:
     """Fingerprint of the adapter config so changing endpoint/body invalidates cache."""
     payload = {
@@ -82,6 +93,7 @@ def adapter_fingerprint(model_cfg) -> str:
         "headers": model_cfg.headers,
         "body": model_cfg.body,
         "body_format": model_cfg.body_format,
+        "files": {k: {"path": v, "sha": _file_sha(v)} for k, v in model_cfg.files.items()},
         "response_mode": model_cfg.response_mode,
         "id_path": model_cfg.id_path,
         "result_path": model_cfg.result_path,
@@ -167,32 +179,40 @@ async def run_generation(
             return summary
 
         sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
+        provider_sems: dict[str, asyncio.Semaphore] = {}
+        for m in models:
+            prov = m.provider or m.name
+            if prov not in provider_sems:
+                limit = int(cfg.run.provider_concurrency.get(prov, cfg.run.concurrency))
+                provider_sems[prov] = asyncio.Semaphore(max(1, limit))
         clients: dict[str, Any] = {}
 
         async def _one(m, p: Prompt, key: str) -> None:
-            async with sem:
-                adapter = clients.get(m.name)
-                if adapter is None:
-                    adapter = build_adapter(m, timeout=cfg.run.request_timeout)
-                    clients[m.name] = adapter
-                out_dir = paths["videos"] / m.name
-                last_err: Exception | None = None
-                for attempt in range(cfg.run.retries + 1):
-                    try:
-                        result = await adapter.generate(p.prompt, out_dir, p.id, _gen_params(cfg, m))
-                        probe_data = await asyncio.to_thread(media_probe, result.video_path)
-                        meta = {"adapter_meta": result.meta, "probe": probe_data,
-                                "use_case": p.use_case, "capability": p.capability}
-                        cache.put(key, m.name, p.id, p.prompt, "ok", str(result.video_path), None, meta)
-                        summary["generated"] += 1
-                        return
-                    except Exception as e:  # noqa: BLE001 - record and retry
-                        last_err = e
-                        if attempt < cfg.run.retries:
-                            await asyncio.sleep(cfg.run.retry_backoff * (attempt + 1))
-                cache.put(key, m.name, p.id, p.prompt, "error", None, str(last_err), {})
-                summary["failed"] += 1
-                summary["errors"].append({"model": m.name, "prompt_id": p.id, "error": str(last_err)})
+            prov = m.provider or m.name
+            async with provider_sems[prov]:
+                async with sem:
+                    adapter = clients.get(m.name)
+                    if adapter is None:
+                        adapter = build_adapter(m, timeout=cfg.run.request_timeout)
+                        clients[m.name] = adapter
+                    out_dir = paths["videos"] / m.name
+                    last_err: Exception | None = None
+                    for attempt in range(cfg.run.retries + 1):
+                        try:
+                            result = await adapter.generate(p.prompt, out_dir, p.id, _gen_params(cfg, m))
+                            probe_data = await asyncio.to_thread(media_probe, result.video_path)
+                            meta = {"adapter_meta": result.meta, "probe": probe_data,
+                                    "use_case": p.use_case, "capability": p.capability}
+                            cache.put(key, m.name, p.id, p.prompt, "ok", str(result.video_path), None, meta)
+                            summary["generated"] += 1
+                            return
+                        except Exception as e:  # noqa: BLE001 - record and retry
+                            last_err = e
+                            if attempt < cfg.run.retries:
+                                await asyncio.sleep(cfg.run.retry_backoff * (attempt + 1))
+                    cache.put(key, m.name, p.id, p.prompt, "error", None, str(last_err), {})
+                    summary["failed"] += 1
+                    summary["errors"].append({"model": m.name, "prompt_id": p.id, "error": str(last_err)})
 
         await asyncio.gather(*[_one(m, p, k) for m, p, k in pending])
         for a in clients.values():

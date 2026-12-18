@@ -49,10 +49,12 @@ class ModelConfig(BaseModel):
     # http_generic settings
     endpoint: str | None = None
     method: str = "POST"
+    provider: str | None = None  # vendor/provider key used for concurrency limits (defaults to model name)
     params: dict[str, str] = Field(default_factory=dict)  # query string parameters
     headers: dict[str, str] = Field(default_factory=dict)
     body: dict[str, Any] = Field(default_factory=dict)
-    body_format: Literal["json", "form"] = "json"  # form = application/x-www-form-urlencoded
+    body_format: Literal["json", "form", "multipart"] = "json"  # form = urlencoded, multipart = files + form fields
+    files: dict[str, str] = Field(default_factory=dict)  # multipart files: field name -> file path (relative to config)
     response_mode: Literal["json", "binary"] = "json"  # binary = endpoint returns video bytes directly
     id_path: str | None = None
     result_path: str | None = None  # direct video URL/base64 in the create response
@@ -126,6 +128,7 @@ class RunConfig(BaseModel):
     pairwise_max_pairs_per_prompt: int = 10
     max_score_calls: int | None = None
     max_battle_calls: int | None = None
+    provider_concurrency: dict[str, int] = Field(default_factory=dict)
     elo_anchor: str | None = None
     n_boot: int = 500
     seed: int = 42
@@ -173,4 +176,8 @@ def load_config(path: str | Path) -> Config:
     raw.setdefault("base_dir", p.parent)
     # base_dir is a runtime-only field; accept it explicitly
     cfg = Config.model_validate(raw)
+    # resolve multipart file paths relative to the config file directory
+    for m in cfg.models:
+        if m.files:
+            m.files = {k: str(cfg.resolve(v)) for k, v in m.files.items()}
     return cfg

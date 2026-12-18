@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from video_eval.cache import Cache, make_key
-from video_eval.config import load_config
+from video_eval.config import ModelConfig, load_config
 from video_eval.judges import frames as frames_mod
 from video_eval.judges.frames import MediaToolMissingError
 from video_eval.report import render_html, render_markdown
@@ -136,6 +136,41 @@ def test_plan_pairs_keeps_comparison_graph_connected():
         assert a < b
         per_prompt[p.id] = per_prompt.get(p.id, 0) + 1
     assert all(v <= 2 for v in per_prompt.values())
+
+
+def test_provider_concurrency_limit(tmp_path, monkeypatch):
+    import video_eval.runner as runner_mod
+    from video_eval.adapters.mock import MockAdapter
+
+    cfg = load_config(_write_cfg(tmp_path))
+    cfg.models = [
+        ModelConfig(name="m1", adapter="mock", provider="p"),
+        ModelConfig(name="m2", adapter="mock", provider="p"),
+        ModelConfig(name="m3", adapter="mock", provider="q"),
+    ]
+    cfg.run.provider_concurrency = {"p": 1}
+    active = {"p": 0, "q": 0}
+    peak = {"p": 0, "q": 0}
+
+    class SlowAdapter(MockAdapter):
+        async def generate(self, prompt, out_dir, stem, params):
+            prov = self.cfg.provider or self.cfg.name
+            active[prov] += 1
+            peak[prov] = max(peak[prov], active[prov])
+            await asyncio.sleep(0.05)
+            try:
+                return await super().generate(prompt, out_dir, stem, params)
+            finally:
+                active[prov] -= 1
+
+    monkeypatch.setattr(
+        runner_mod,
+        "build_adapter",
+        lambda m, client=None, timeout=60.0: SlowAdapter(m),
+    )
+    s = asyncio.run(run_generation(cfg, limit=2))
+    assert s["generated"] == 6 and s["failed"] == 0
+    assert peak["p"] == 1  # two models sharing provider p never exceed limit 1
 
 
 def test_changing_judge_invalidates_cached_scores_and_votes(tmp_path):

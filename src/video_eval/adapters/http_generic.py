@@ -113,7 +113,23 @@ class HttpGenericAdapter(ModelAdapter):
         if not endpoint:
             raise RuntimeError(f"model '{cfg.name}' has no endpoint configured")
 
-        if cfg.body_format == "form":
+        if cfg.body_format == "multipart":
+            handles = {k: Path(v).open("rb") for k, v in cfg.files.items()}
+            try:
+                resp = await request_with_retry(
+                    self._client,
+                    cfg.method,
+                    endpoint,
+                    headers=headers,
+                    params=qparams,
+                    data=body,
+                    files=handles,
+                    timeout=self._timeout,
+                )
+            finally:
+                for h in handles.values():
+                    h.close()
+        elif cfg.body_format == "form":
             resp = await request_with_retry(
                 self._client,
                 cfg.method,

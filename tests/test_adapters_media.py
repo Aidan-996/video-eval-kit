@@ -261,6 +261,43 @@ def test_http_generic_binary_response(tmp_path):
     assert res.meta["response_mode"] == "binary"
 
 
+def test_http_generic_multipart(tmp_path):
+    img = tmp_path / "in.png"
+    img.write_bytes(b"fake-image-bytes")
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v.mp4":
+            return httpx.Response(200, content=b"vid")
+        seen["content_type"] = request.headers.get("content-type", "")
+        seen["body"] = request.content
+        return httpx.Response(200, json={"data": {"url": "https://x/v.mp4"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        body={"prompt": "{{prompt}}"},
+        body_format="multipart",
+        files={"image": str(img)},
+        result_path="data.url",
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        res = await adapter.generate("hello", tmp_path, "p1", {})
+        await client.aclose()
+        return res
+
+    res = asyncio.run(go())
+    assert res.video_path.read_bytes() == b"vid"
+    assert "multipart/form-data" in str(seen["content_type"])
+    body = bytes(seen["body"])
+    assert b'name="prompt"' in body and b"hello" in body
+    assert b'filename="in.png"' in body and b"fake-image-bytes" in body
+
+
 def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(frames_mod, "_FFMPEG", None)
     mp4 = tmp_path / "v.mp4"

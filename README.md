@@ -75,6 +75,11 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `response_mode` | `json`（默认）或 `binary`（接口直接返回视频字节） |
 | `result_encoding` / `poll.video_encoding` | `url`（默认）或 `base64`（响应字段里是 base64 / data URI 视频） |
 | `download_headers` | 下载视频 URL 时附带的请求头（部分 CDN 需要鉴权） |
+| `body_format: multipart` + `files` | 以 multipart 表单上传本地文件（如首帧图），字段名 → 文件路径（相对配置文件目录） |
+| `provider` | 厂商/渠道标识，用于按 provider 限流；默认用模型名 |
+| `run.provider_concurrency` | 按 provider 设置并发上限的映射，例如 `{openai: 2, kling: 1}` |
+
+参见 [CONTRIBUTING.md](.github/CONTRIBUTING.md) 和 [SECURITY.md](.github/SECURITY.md)。
 
 > 缓存失效：生成缓存键包含适配器配置指纹（endpoint/body/headers/poll 等），评分与投票记录绑定“提示词文本 + 裁判配置”指纹；修改提示词、换裁判或改模型配置后会自动重新生成/评分，旧记录不会混入报告。
 >

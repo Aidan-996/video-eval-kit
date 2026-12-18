@@ -80,6 +80,9 @@ run:
   # 可选：单次 score / battle 最多调用裁判的次数上限（命令行 --max-calls 可覆盖）
   max_score_calls: null
   max_battle_calls: null
+  # 可选：按 provider 设置并发上限（模型配置里的 provider 字段，不填默认用模型名）
+  provider_concurrency: {}
+  # 示例：{example-vendor: 2}
   # 固定 1000 分的锚点模型（可选；不填则以所有模型均值作为 1000）
   elo_anchor: null
   n_boot: 500
