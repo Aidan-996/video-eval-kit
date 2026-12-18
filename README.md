@@ -1,0 +1,109 @@
+# video-eval-kit
+
+AI 视频生成模型测评工具箱：**批量生成 → 客观探针 → 盲评打分/两两对比 → Elo/加权分排名 → 报告**。
+
+方法论参考公开视频榜单（Artificial Analysis、LMArena）的通用做法：
+- 两两盲测 + Bradley-Terry / Elo（MM 算法拟合），bootstrap 95% 置信区间与排名区间；
+- 点式评分按维度（物理/构图/人体/光照/一致性/镜头/文字/音画同步/口型）打 0–10 分并做加权与分组统计；
+- 客观探针记录分辨率、时长、音轨、黑帧/冻结帧占比；
+- 裁判输入不含模型名，两两对比随机出场顺序，生成结果带缓存避免重复付费。
+
+> 这只是工具框架，不内置任何厂商 API key，也不保证任何榜单的“权威性”——分数取决于你选的提示词、裁判和样本量。
+
+## 安装
+
+```bash
+cd video-eval-kit
+uv venv && source .venv/bin/activate
+uv pip install -e ".[dev]"
+# 可选：安装 ffmpeg/ffprobe 以支持真实 mp4 抽帧与探针（无 ffmpeg 时 GIF 走 Pillow 回退）
+```
+
+## 快速开始（离线 mock，无需 API key）
+
+```bash
+video-eval run    -c config.mock.yaml --limit 5
+video-eval score  -c config.mock.yaml --limit 5
+video-eval battle -c config.mock.yaml --limit 5
+video-eval rank   -c config.mock.yaml
+# 输出：out_mock/report.json、out_mock/leaderboard.md、out_mock/leaderboard.html
+```
+
+## 接入真实模型
+
+复制 `config.example.yaml` 并修改：
+
+1. `models[].endpoint / headers / body / result_path` 或 `id_path + poll`：按厂商 API 文档配置；`{{prompt}}`、`{{id}}` 会被替换。
+2. `judge`：任意 OpenAI 兼容、支持图片输入的 chat/completions 端点（`base_url` / `api_key` / `model`）。
+3. 用环境变量注入密钥：`Authorization: "Bearer ${YOUR_API_KEY}"`。
+
+```bash
+export EXAMPLE_VIDEO_API_KEY=...
+export JUDGE_API_KEY=...
+video-eval run    -c config.yaml --limit 2          # 先小规模冒烟
+video-eval run    -c config.yaml --dry-run          # 只统计待生成数量与预估费用
+video-eval score  -c config.yaml                    # 点式维度评分
+video-eval battle -c config.yaml                    # 盲测两两对比（写入 votes.jsonl）
+video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
+```
+
+`video-eval report -c config.yaml` 可从已有 `report.json` 重新渲染 Markdown/HTML。
+
+## 配置要点
+
+| 字段 | 说明 |
+|---|---|
+| `models[].adapter` | `http_generic`（通用 REST，支持同步/异步轮询）或 `mock` |
+| `models[].price_per_minute` | 可选，仅用于 `--dry-run` 费用预估 |
+| `judge.type` | `vlm`（OpenAI 兼容 VLM）或 `mock` |
+| `judge.frames` | 每条视频抽多少帧拼图送裁判 |
+| `run.pairwise_max_pairs_per_prompt` | 每条提示词最多对比多少对模型 |
+| `run.elo_anchor` | 固定 1000 分的锚点模型名；为空则所有模型均值为 1000 |
+| `run.n_boot` | bootstrap 次数（CI 与排名区间） |
+
+## 目录结构
+
+```
+src/video_eval/
+  config.py              # YAML 配置 + pydantic 校验 + ${ENV} 展开
+  adapters/              # base / http_generic / mock
+  cache.py               # SQLite 缓存，断点续跑
+  runner.py              # 生成 / 评分 / 盲测 / 排名编排
+  probes/media.py        # ffprobe / ffmpeg 探针，Pillow 回退
+  judges/                # scheme / frames / vlm_judge / mock
+  stats/                 # aggregate（bootstrap CI）/ bradley_terry（Elo + 排名区间）
+  report.py              # Markdown / HTML 报告
+  cli.py                 # typer CLI
+prompts/prompts.jsonl    # 示例提示词集（use_case / capability 标注）
+tests/                   # 离线 pytest
+```
+
+## 输出产物
+
+```
+out/
+  cache.sqlite           # 生成与失败记录
+  videos/<model>/<prompt_id>.*
+  scores/<model>/<prompt_id>.json   # 每条视频的维度评分与理由
+  votes.jsonl            # 盲测投票（含展示顺序，可审计）
+  report.json            # 完整排名数据
+  leaderboard.md / leaderboard.html
+```
+
+## 测试
+
+```bash
+pytest -q
+```
+
+全部离线，不需要 API key。
+
+## 局限
+
+- 点式评分依赖 VLM 裁判，存在偏差（偏好、位置、风格偏差）；帧拼图无法评估真实音画同步与口型，音画相关维度需用带音频的裁判或人工复核。
+- Elo 要求模型之间对比图连通、样本量足够，否则置信区间会很宽；报告会标注不连通警告。
+- 提示词集规模、采样与去偏策略会显著影响排名结论，公开榜单化需扩大样本并做提示词分层。
+
+## 许可证
+
+MIT — 见 [LICENSE](LICENSE)。

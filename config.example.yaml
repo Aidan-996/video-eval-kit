@@ -1,0 +1,79 @@
+# 真实接入示例：把 endpoint / headers / body 换成你要测评的厂商 API，
+# 用环境变量 ${VAR} 注入密钥（不要明文写进配置文件）。
+#
+# 支持两种响应形态：
+#   A) 同步接口：创建响应里直接带视频 URL  -> 配 result_path
+#   B) 异步接口：创建响应返回 job id，轮询直到完成 -> 配 id_path + poll
+#
+# 示例中的请求/响应字段名仅作示意，请按各厂商文档调整。
+
+models:
+  # --- 形态 A：同步返回视频 URL ---
+  - name: example-sync-model
+    adapter: http_generic
+    endpoint: https://api.example-video.com/v1/generate
+    method: POST
+    headers:
+      Authorization: "Bearer ${EXAMPLE_VIDEO_API_KEY}"
+      Content-Type: application/json
+    body:
+      model: example-video-v1
+      prompt: "{{prompt}}"
+      duration: 10
+      aspect_ratio: "16:9"
+    result_path: data.video_url
+    price_per_minute: 6.0
+
+  # --- 形态 B：异步任务 + 轮询 ---
+  - name: example-async-model
+    adapter: http_generic
+    endpoint: https://api.example-video.com/v1/videos
+    method: POST
+    headers:
+      Authorization: "Bearer ${EXAMPLE_VIDEO_API_KEY}"
+      Content-Type: application/json
+    body:
+      model: example-async-v2
+      prompt: "{{prompt}}"
+      duration: 10
+    id_path: id
+    poll:
+      url: https://api.example-video.com/v1/videos/{{id}}
+      method: GET
+      headers:
+        Authorization: "Bearer ${EXAMPLE_VIDEO_API_KEY}"
+      status_path: status
+      done_values: [succeeded, completed]
+      failed_values: [failed, error]
+      video_url_path: output.video_url
+      interval: 5
+      timeout: 600
+    price_per_minute: 12.0
+
+judge:
+  type: vlm
+  # 任意 OpenAI 兼容的 chat/completions 端点（需支持 image_url 输入）
+  base_url: https://api.openai.com/v1
+  api_key: "${JUDGE_API_KEY}"
+  model: gpt-4o-mini
+  frames: 8
+  frame_width: 320
+  temperature: 0.0
+  timeout: 120
+  max_retries: 2
+  # 也可以指向本地/其他兼容服务，例如：
+  # base_url: http://127.0.0.1:8000/v1
+
+run:
+  prompts_file: prompts/prompts.jsonl
+  output_dir: ./out
+  concurrency: 2
+  retries: 2
+  retry_backoff: 5
+  duration: 10
+  aspect_ratio: "16:9"
+  pairwise_max_pairs_per_prompt: 10
+  # 固定 1000 分的锚点模型（可选；不填则以所有模型均值作为 1000）
+  elo_anchor: null
+  n_boot: 500
+  seed: 42

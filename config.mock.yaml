@@ -1,0 +1,21 @@
+# 离线演示配置：不需要任何 API key，用 mock 模型和 mock 裁判跑通全链路。
+models:
+  - name: mock-alpha
+    adapter: mock
+  - name: mock-beta
+    adapter: mock
+  - name: mock-gamma
+    adapter: mock
+
+judge:
+  type: mock
+
+run:
+  prompts_file: prompts/prompts.jsonl
+  output_dir: ./out_mock
+  concurrency: 4
+  duration: 10
+  aspect_ratio: "16:9"
+  pairwise_max_pairs_per_prompt: 10
+  n_boot: 300
+  seed: 42

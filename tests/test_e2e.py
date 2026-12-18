@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from video_eval.config import load_config
+from video_eval.report import render_html, render_markdown
+from video_eval.runner import build_report, run_generation, run_pairwise, run_scoring, write_rank_report
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _write_cfg(tmp_path: Path) -> Path:
+    out = tmp_path / "out"
+    cfg = f"""
+models:
+  - name: mock-alpha
+    adapter: mock
+  - name: mock-beta
+    adapter: mock
+  - name: mock-gamma
+    adapter: mock
+judge:
+  type: mock
+run:
+  prompts_file: {REPO / 'prompts' / 'prompts.jsonl'}
+  output_dir: {out}
+  concurrency: 4
+  n_boot: 40
+  seed: 1
+  duration: 10
+  aspect_ratio: "16:9"
+  pairwise_max_pairs_per_prompt: 10
+"""
+    p = tmp_path / "cfg.yaml"
+    p.write_text(cfg, encoding="utf-8")
+    return p
+
+
+def test_full_pipeline_offline(tmp_path):
+    cfg = load_config(_write_cfg(tmp_path))
+
+    s = asyncio.run(run_generation(cfg, limit=3))
+    assert s["generated"] == 9 and s["failed"] == 0
+
+    # second run uses cache
+    s2 = asyncio.run(run_generation(cfg, limit=3))
+    assert s2["generated"] == 0 and s2["skipped"] == 9
+
+    sc = asyncio.run(run_scoring(cfg, limit=3))
+    assert sc["scored"] == 9 and sc["failed"] == 0
+
+    bt = asyncio.run(run_pairwise(cfg, limit=3))
+    assert bt["new_votes"] == 9 and bt["failed"] == 0
+    assert bt["connected"] is True
+
+    # rerun battle doesn't duplicate
+    bt2 = asyncio.run(run_pairwise(cfg, limit=3))
+    assert bt2["new_votes"] == 0 and bt2["existing"] == 9
+
+    report_data = write_rank_report(cfg)
+    out = cfg.output_path
+    assert (out / "report.json").exists()
+    assert (out / "leaderboard.md").exists()
+    assert (out / "leaderboard.html").exists()
+
+    assert [r["model"] for r in report_data["pairwise"]][0] in {"mock-alpha", "mock-beta", "mock-gamma"}
+    assert all(r["overall"]["mean"] is not None for r in report_data["pointwise"])
+    assert report_data["vote_count"] == 9
+    assert report_data["score_count"] == 9
+
+    md = render_markdown(report_data)
+    html = render_html(report_data)
+    assert "mock-gamma" in md and "mock-alpha" in md
+    assert "<table>" in html and "mock-beta" in html
+
+    # report.json must be valid JSON
+    assert json.loads((out / "report.json").read_text(encoding="utf-8"))["vote_count"] == 9
