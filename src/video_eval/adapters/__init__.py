@@ -12,12 +12,12 @@ ADAPTERS: dict[str, type[ModelAdapter]] = {
 }
 
 
-def build_adapter(cfg, client=None) -> ModelAdapter:
+def build_adapter(cfg, client=None, timeout: float = 60.0) -> ModelAdapter:
     cls = ADAPTERS.get(cfg.adapter)
     if cls is None:
         raise ValueError(f"unknown adapter: {cfg.adapter}")
     if cls is HttpGenericAdapter:
-        return cls(cfg, client=client)
+        return cls(cfg, client=client, timeout=timeout)
     return cls(cfg)
 
 

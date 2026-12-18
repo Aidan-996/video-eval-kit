@@ -7,11 +7,13 @@ import httpx
 import pytest
 from PIL import Image
 
+from video_eval.adapters import build_adapter
 from video_eval.adapters.http_generic import HttpGenericAdapter, dig, render_template
 from video_eval.adapters.mock import MockAdapter
 from video_eval.config import ModelConfig, PollConfig
 from video_eval.judges import build_judge
-from video_eval.judges.frames import extract_frames, make_montage, montage_for
+from video_eval.judges import frames as frames_mod
+from video_eval.judges.frames import MediaToolMissingError, extract_frames, make_montage, montage_for, require_ffmpeg_for
 from video_eval.probes.media import probe
 
 
@@ -132,3 +134,32 @@ def test_mock_adapter_probe_frames_and_judge(tmp_path):
 def test_montage_no_frames():
     img = make_montage([])
     assert img.size == (320, 180)
+
+
+def test_timeout_is_wired_to_adapter():
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        body={"q": "{{prompt}}"},
+        result_path="data.video_url",
+    )
+    adapter = build_adapter(cfg, timeout=123.0)
+    assert adapter._timeout == 123.0
+
+
+def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):
+    monkeypatch.setattr(frames_mod, "_FFMPEG", None)
+    mp4 = tmp_path / "v.mp4"
+    mp4.write_bytes(b"not-a-real-video")
+
+    with pytest.raises(MediaToolMissingError):
+        require_ffmpeg_for(mp4)
+    with pytest.raises(MediaToolMissingError):
+        extract_frames(mp4, k=4)
+
+    # GIF still works via Pillow without ffmpeg
+    gif = tmp_path / "v.gif"
+    imgs = [Image.new("RGB", (32, 18), (i * 50, 10, 10)) for i in range(4)]
+    imgs[0].save(gif, save_all=True, append_images=imgs[1:], duration=100, loop=0)
+    assert len(extract_frames(gif, k=2)) == 2

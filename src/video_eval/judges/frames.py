@@ -13,6 +13,27 @@ from PIL import Image, ImageSequence, ImageDraw
 
 _FFMPEG = shutil.which("ffmpeg")
 
+# Formats Pillow can read frame-by-frame without ffmpeg
+PIL_IMAGE_SUFFIXES = {".gif", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+
+class MediaToolMissingError(RuntimeError):
+    """Raised when a video needs ffmpeg but ffmpeg is not installed."""
+
+
+def needs_ffmpeg(path: Path) -> bool:
+    return Path(path).suffix.lower() not in PIL_IMAGE_SUFFIXES
+
+
+def require_ffmpeg_for(path: Path) -> None:
+    p = Path(path)
+    if needs_ffmpeg(p) and not _FFMPEG:
+        raise MediaToolMissingError(
+            f"无法从 {p.name} 抽帧：未检测到 ffmpeg。"
+            "请先安装 ffmpeg（macOS: brew install ffmpeg；Debian/Ubuntu: apt-get install ffmpeg），"
+            "否则真实 mp4/webm 视频无法评审。"
+        )
+
 
 def extract_frames(path: Path, k: int, width: int = 320) -> list[Image.Image]:
     """Return up to k evenly spaced RGB frames."""
@@ -22,9 +43,13 @@ def extract_frames(path: Path, k: int, width: int = 320) -> list[Image.Image]:
     if not p.exists():
         return []
 
+    require_ffmpeg_for(p)
+
     frames: list[Image.Image] = []
     if _FFMPEG:
         frames = _extract_ffmpeg(p, k)
+        if not frames:
+            raise RuntimeError(f"ffmpeg 抽帧失败：{p}")
     if not frames:
         frames = _extract_pillow(p, k)
 

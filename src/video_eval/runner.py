@@ -14,6 +14,7 @@ from .adapters import build_adapter
 from .cache import Cache, Generation, make_key
 from .config import Config
 from .judges import build_judge
+from .judges.frames import require_ffmpeg_for
 from .judges.scheme import DIMENSIONS
 from .probes import probe as media_probe
 from .stats.aggregate import aggregate_by_group, aggregate_scores
@@ -114,7 +115,7 @@ async def run_generation(
             async with sem:
                 adapter = clients.get(m.name)
                 if adapter is None:
-                    adapter = build_adapter(m)
+                    adapter = build_adapter(m, timeout=cfg.run.request_timeout)
                     clients[m.name] = adapter
                 out_dir = paths["videos"] / m.name
                 last_err: Exception | None = None
@@ -171,6 +172,10 @@ async def run_scoring(
                 jobs.append(gen)
         if not jobs:
             return summary
+
+        # fail fast before spending judge API calls if videos can't be decoded
+        for gen in jobs:
+            require_ffmpeg_for(Path(gen.video_path))
 
         judge = build_judge(cfg.judge)
         sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
@@ -259,6 +264,11 @@ async def run_pairwise(
 
         if not pairs:
             return summary
+
+        # fail fast before spending judge API calls if videos can't be decoded
+        for p, ma, mb, _sw in pairs:
+            require_ffmpeg_for(Path(gens[(ma, p.id)].video_path))
+            require_ffmpeg_for(Path(gens[(mb, p.id)].video_path))
 
         judge = build_judge(cfg.judge)
         sem = asyncio.Semaphore(max(1, cfg.run.concurrency))

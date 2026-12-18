@@ -68,10 +68,18 @@ def render_template(value: Any, ctx: dict[str, str]) -> Any:
 
 
 class HttpGenericAdapter(ModelAdapter):
-    def __init__(self, cfg: ModelConfig, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        cfg: ModelConfig,
+        client: httpx.AsyncClient | None = None,
+        timeout: float = 60.0,
+    ) -> None:
         super().__init__(cfg)
         self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(timeout=cfg_poll_timeout(cfg))
+        self._timeout = max(float(timeout), float(cfg_poll_timeout(cfg)) if cfg.poll else 30.0)
+        self._client = client or httpx.AsyncClient(
+            timeout=httpx.Timeout(self._timeout, connect=min(30.0, self._timeout))
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -83,7 +91,9 @@ class HttpGenericAdapter(ModelAdapter):
         headers = render_template(cfg.headers, ctx)
         body = render_template(cfg.body, ctx)
 
-        resp = await self._client.request(cfg.method, cfg.endpoint, headers=headers, json=body)
+        resp = await self._client.request(
+            cfg.method, cfg.endpoint, headers=headers, json=body, timeout=self._timeout
+        )
         resp.raise_for_status()
         data = resp.json()
 
@@ -116,7 +126,14 @@ class HttpGenericAdapter(ModelAdapter):
         deadline = time.monotonic() + poll.timeout
 
         while True:
-            resp = await self._client.request(poll.method, url, headers=headers, json=body)
+            remaining = max(1.0, deadline - time.monotonic())
+            resp = await self._client.request(
+                poll.method,
+                url,
+                headers=headers,
+                json=body,
+                timeout=min(self._timeout, remaining + 5.0),
+            )
             resp.raise_for_status()
             data = resp.json()
             status = dig(data, poll.status_path)
@@ -135,7 +152,7 @@ class HttpGenericAdapter(ModelAdapter):
             await asyncio.sleep(poll.interval)
 
     async def _download(self, url: str, out_path: Path) -> None:
-        async with self._client.stream("GET", url) as resp:
+        async with self._client.stream("GET", url, timeout=self._timeout) as resp:
             resp.raise_for_status()
             with out_path.open("wb") as f:
                 async for chunk in resp.aiter_bytes():

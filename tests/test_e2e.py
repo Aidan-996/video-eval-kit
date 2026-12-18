@@ -4,7 +4,12 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
+from video_eval.cache import Cache, make_key
 from video_eval.config import load_config
+from video_eval.judges import frames as frames_mod
+from video_eval.judges.frames import MediaToolMissingError
 from video_eval.report import render_html, render_markdown
 from video_eval.runner import build_report, run_generation, run_pairwise, run_scoring, write_rank_report
 
@@ -77,3 +82,22 @@ def test_full_pipeline_offline(tmp_path):
 
     # report.json must be valid JSON
     assert json.loads((out / "report.json").read_text(encoding="utf-8"))["vote_count"] == 9
+
+
+def test_scoring_preflight_fails_when_ffmpeg_missing(tmp_path, monkeypatch):
+    cfg = load_config(_write_cfg(tmp_path))
+    out = cfg.output_path
+    mp4 = out / "videos" / "mock-alpha" / "p001.mp4"
+    mp4.parent.mkdir(parents=True, exist_ok=True)
+    mp4.write_bytes(b"fake")
+    prompt = "A bartender pours a bright blue cocktail"
+    # pull real prompt text so the prompt_id matches
+    prompts = {p.id: p for p in __import__("video_eval.runner", fromlist=["load_prompts"]).load_prompts(cfg.prompts_path)}
+    rp = prompts["p001"]
+    with Cache(out / "cache.sqlite") as cache:
+        key = make_key("mock-alpha", rp.id, rp.prompt, {})
+        cache.put(key, "mock-alpha", rp.id, rp.prompt, "ok", str(mp4), None, {})
+
+    monkeypatch.setattr(frames_mod, "_FFMPEG", None)
+    with pytest.raises(MediaToolMissingError):
+        asyncio.run(run_scoring(cfg, limit=1))

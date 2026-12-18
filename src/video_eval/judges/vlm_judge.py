@@ -122,13 +122,14 @@ class VLMJudge(Judge):
 用户提示词：
 {prompt}
 
-视频信息：时长 {duration} 秒；{'有' if has_audio else '无'}音轨。
+视频信息：时长 {duration} 秒；{'有' if has_audio else '无'}音轨。本次评审只提供画面帧，不提供音频。
 
 请严格按以下维度打分（0-10 分，10 为最佳）：
 {dims}
 
 注意：
-- 只评价你从画面中能判断的内容；无音轨时 audio_sync 和 dialogue_lipsync 填 null。
+- 只评价你从画面中能判断的内容。
+- 本次没有音频输入，audio_sync 和 dialogue_lipsync 必须填 null（不要根据画面猜测声音）。
 - 只输出一个 JSON 对象，不要输出其他任何文字：
 {{"scores": {{"physics": 0, "composition": 0, "anatomy": 0, "lighting_material": 0, "multi_scene": 0, "camera_control": 0, "text_rendering": 0, "consistency": 0, "audio_sync": null, "dialogue_lipsync": null}}, "rationale": "一句话理由"}}"""
         content = [
@@ -140,7 +141,9 @@ class VLMJudge(Judge):
         raw_scores = obj.get("scores", {}) if isinstance(obj.get("scores"), dict) else {}
         scores: dict[str, float | None] = {}
         for k in DIMENSIONS:
-            if k in AUDIO_DIMENSIONS and not has_audio:
+            if k in AUDIO_DIMENSIONS:
+                # frame-only judge cannot evaluate audio; always null so it is
+                # excluded from weighted aggregation instead of guessed
                 scores[k] = None
             else:
                 scores[k] = _to_float(raw_scores.get(k))
