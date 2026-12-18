@@ -101,3 +101,40 @@ def test_scoring_preflight_fails_when_ffmpeg_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(frames_mod, "_FFMPEG", None)
     with pytest.raises(MediaToolMissingError):
         asyncio.run(run_scoring(cfg, limit=1))
+
+
+def test_dry_run_and_max_calls_for_score_and_battle(tmp_path):
+    cfg = load_config(_write_cfg(tmp_path))
+    asyncio.run(run_generation(cfg, limit=2))
+
+    s = asyncio.run(run_scoring(cfg, limit=2, dry_run=True, max_calls=2))
+    assert s["planned"] == 6 and s["scored"] == 0 and s["skipped"] == 0
+
+    s2 = asyncio.run(run_scoring(cfg, limit=2, max_calls=2))
+    assert s2["scored"] == 2 and s2["remaining"] == 4
+
+    b = asyncio.run(run_pairwise(cfg, limit=2, dry_run=True))
+    assert b["planned"] == 6 and b["new_votes"] == 0
+
+    b2 = asyncio.run(run_pairwise(cfg, limit=2, max_calls=1))
+    assert b2["new_votes"] == 1 and b2["remaining"] == 5
+
+
+def test_changing_judge_invalidates_cached_scores_and_votes(tmp_path):
+    cfg = load_config(_write_cfg(tmp_path))
+    asyncio.run(run_generation(cfg, limit=1))
+
+    s1 = asyncio.run(run_scoring(cfg, limit=1))
+    assert s1["scored"] == 3
+    s2 = asyncio.run(run_scoring(cfg, limit=1))
+    assert s2["skipped"] == 3 and s2["scored"] == 0
+
+    cfg2 = load_config(_write_cfg(tmp_path))
+    cfg2.judge.model = "mock-judge-v2"
+    s3 = asyncio.run(run_scoring(cfg2, limit=1))
+    assert s3["scored"] == 3 and s3["skipped"] == 0
+
+    b1 = asyncio.run(run_pairwise(cfg, limit=1))
+    assert b1["new_votes"] == 3
+    b2 = asyncio.run(run_pairwise(cfg2, limit=1))
+    assert b2["new_votes"] == 3  # old votes have a different fingerprint

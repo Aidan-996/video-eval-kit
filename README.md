@@ -42,7 +42,9 @@ export EXAMPLE_VIDEO_API_KEY=...
 export JUDGE_API_KEY=...
 video-eval run    -c config.yaml --limit 2          # 先小规模冒烟
 video-eval run    -c config.yaml --dry-run          # 只统计待生成数量与预估费用
-video-eval score  -c config.yaml                    # 点式维度评分
+video-eval score  -c config.yaml --dry-run          # 预估评分调用量与裁判费用
+video-eval score  -c config.yaml --max-calls 20     # 限量评分，控制裁判花费
+video-eval battle -c config.yaml --dry-run          # 预估对比对数与费用
 video-eval battle -c config.yaml                    # 盲测两两对比（写入 votes.jsonl）
 video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 ```
@@ -57,9 +59,13 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `models[].price_per_minute` | 可选，仅用于 `--dry-run` 费用预估 |
 | `judge.type` | `vlm`（OpenAI 兼容 VLM）或 `mock` |
 | `judge.frames` | 每条视频抽多少帧拼图送裁判 |
+| `judge.price_per_call` | 可选，每次裁判调用的预估单价（USD），用于 `--dry-run` |
 | `run.pairwise_max_pairs_per_prompt` | 每条提示词最多对比多少对模型 |
+| `run.max_score_calls` / `run.max_battle_calls` | 可选，单次 `score` / `battle` 的裁判调用上限，命令行 `--max-calls` 可覆盖 |
 | `run.elo_anchor` | 固定 1000 分的锚点模型名；为空则所有模型均值为 1000 |
-| `run.n_boot` | bootstrap 次数（CI 与排名区间） |
+| `run.n_boot` | bootstrap 次数（CI 与排名区间；按 prompt 做 cluster bootstrap） |
+
+> 缓存失效：生成缓存键包含适配器配置指纹（endpoint/body/headers/poll 等），评分与投票记录绑定“提示词文本 + 裁判配置”指纹；修改提示词、换裁判或改模型配置后会自动重新生成/评分，旧记录不会混入报告。
 
 ## 目录结构
 
@@ -84,8 +90,8 @@ tests/                   # 离线 pytest
 out/
   cache.sqlite           # 生成与失败记录
   videos/<model>/<prompt_id>.*
-  scores/<model>/<prompt_id>.json   # 每条视频的维度评分与理由
-  votes.jsonl            # 盲测投票（含展示顺序，可审计）
+  scores/<model>/<prompt_id>.json   # 每条视频的维度评分、理由与指纹
+  votes.jsonl            # 盲测投票（含展示顺序与指纹，可审计）
   report.json            # 完整排名数据
   leaderboard.md / leaderboard.html
 ```
@@ -104,7 +110,7 @@ pytest -q
 - **VLM 裁判目前只输入抽帧拼图（无音频）**，因此 `audio_sync` / `dialogue_lipsync` 两个维度固定记为 `null`，不参与加权均分；需要真实评音画同步时，应人工复核或接入支持音频的裁判。
 - **真实 mp4/webm 视频需要本机安装 ffmpeg/ffprobe**；缺失时 `score` / `battle` 会在调用裁判前直接报 `MediaToolMissingError`，避免对着空帧瞎打分。GIF/WebP 等可走 Pillow 离线回退。
 - `run.request_timeout` 控制模型 API 请求与视频下载超时（默认 600s）；异步轮询总时长由 `poll.timeout` 控制。
-- Elo 要求模型之间对比图连通、样本量足够，否则置信区间会很宽；报告会标注不连通警告。当前 bootstrap 对选票做独立重采样，尚未按 prompt/pair 做 cluster bootstrap，置信区间可能偏窄。
+- Elo 要求模型之间对比图连通、样本量足够，否则置信区间会很宽；报告会标注不连通警告。bootstrap 已改为按 prompt（cluster）重采样，但同一提示词内的多对模型选票仍存在相关性，样本很小时置信区间仍应谨慎解读。
 - 提示词集规模、采样与去偏策略会显著影响排名结论，公开榜单化需扩大样本并做提示词分层。
 
 ## 许可证

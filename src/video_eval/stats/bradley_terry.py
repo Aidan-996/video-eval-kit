@@ -1,8 +1,9 @@
 """Bradley-Terry / Elo fitting for blind pairwise votes.
 
 Implements the Minorization-Maximization (MM) algorithm (Hunter 2004) with
-bootstrap confidence intervals, mirroring how public video leaderboards
-(Artificial Analysis, LMArena) turn pairwise votes into rankings.
+cluster bootstrap confidence intervals (prompts are the resampling clusters),
+mirroring how public video leaderboards (Artificial Analysis, LMArena) turn
+pairwise votes into rankings.
 """
 
 from __future__ import annotations
@@ -26,26 +27,19 @@ def _fit_mm(
 ) -> np.ndarray:
     """Return Bradley-Terry strength p (geometric mean 1).
 
-    ``eps`` is a Laplace/Jeffreys-style pseudocount on wins (0.5) so that
-    models with zero wins stay finite and small-sample bootstrap estimates
-    are stable.
+    Vectorized MM (minorization-maximization) update; ``eps`` is a
+    Laplace/Jeffreys-style pseudocount on wins (0.5) so that models with zero
+    wins stay finite and small-sample bootstrap estimates are stable.
     """
-    n = len(models)
-    p = np.ones(n, dtype=float)
+    p = np.ones(len(models), dtype=float)
     for _ in range(max_iter):
-        denom = np.zeros(n, dtype=float)
-        # denom_i = sum_j n_ij / (p_i + p_j) for j != i
-        for i in range(n):
-            mask = np.ones(n, dtype=bool)
-            mask[i] = False
-            denom[i] = np.sum(n_ij[i, mask] / (p[i] + p[mask])) if mask.any() else 1.0
-        new_p = (wins + eps) / (denom + 1e-12)
-        new_p = np.where(new_p <= 0, 1e-12, new_p)
-        # normalize to geometric mean 1 for numerical stability
-        log_p = np.log(new_p)
-        log_p -= log_p.mean()
-        new_p = np.exp(log_p)
-        if np.max(np.abs(log_p - np.log(p))) < tol:
+        # denom_i = sum_j n_ij / (p_i + p_j); diagonal of n_ij is zero
+        denom = np.sum(n_ij / (p[:, None] + p[None, :]), axis=1)
+        log_p_new = np.log((wins + eps) / np.maximum(denom, 1e-12))
+        log_p_new = np.where(np.isfinite(log_p_new), log_p_new, 0.0)
+        log_p_new -= log_p_new.mean()
+        new_p = np.exp(log_p_new)
+        if np.max(np.abs(log_p_new - np.log(p))) < tol:
             p = new_p
             break
         p = new_p
@@ -131,14 +125,20 @@ def fit_elo(
             ties[ia] += 1
             ties[ib] += 1
 
-    # bootstrap
+    # bootstrap: resample prompts (clusters of votes), not individual votes, so
+    # correlated votes from the same prompt/pair don't shrink the CI.
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for i, v in enumerate(clean):
+        cid = str(v.get("prompt_id", f"__vote_{i}"))
+        groups.setdefault(cid, []).append(v)
+    clusters = list(groups.values())
     rng = np.random.default_rng(seed)
-    n = len(clean)
+    n_clusters = len(clusters)
     boot_scores = np.zeros((n_boot, len(models)))
     boot_ranks = np.zeros((n_boot, len(models)), dtype=int)
     for b in range(n_boot):
-        idx = rng.integers(0, n, size=n)
-        sample = [clean[i] for i in idx]
+        idx = rng.integers(0, n_clusters, size=n_clusters)
+        sample = [v for j in idx for v in clusters[j]]
         bw, bm = _votes_to_arrays(sample, models)
         bp = _fit_mm(models, bw, bm, max_iter=500)
         be = _elo_from_p(bp, anchor_idx, base=base)

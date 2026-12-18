@@ -85,6 +85,7 @@ class JudgeConfig(BaseModel):
     temperature: float = 0.0
     timeout: float = 120.0
     max_retries: int = 2
+    price_per_call: float | None = None  # optional USD per score/compare call, for cost estimates
 
     @field_validator("api_key")
     @classmethod
@@ -110,6 +111,8 @@ class RunConfig(BaseModel):
     duration: int = 10
     aspect_ratio: str = "16:9"
     pairwise_max_pairs_per_prompt: int = 10
+    max_score_calls: int | None = None
+    max_battle_calls: int | None = None
     elo_anchor: str | None = None
     n_boot: int = 500
     seed: int = 42

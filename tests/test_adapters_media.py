@@ -148,6 +148,21 @@ def test_timeout_is_wired_to_adapter():
     assert adapter._timeout == 123.0
 
 
+def test_adapter_fingerprint_changes_with_config():
+    from video_eval.runner import adapter_fingerprint
+
+    m1 = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        body={"q": "{{prompt}}"},
+        result_path="data.video_url",
+    )
+    m2 = m1.model_copy(update={"body": {"q": "changed", "model": "v2"}})
+    assert adapter_fingerprint(m1) == adapter_fingerprint(m1.model_copy())
+    assert adapter_fingerprint(m1) != adapter_fingerprint(m2)
+
+
 def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(frames_mod, "_FFMPEG", None)
     mp4 = tmp_path / "v.mp4"

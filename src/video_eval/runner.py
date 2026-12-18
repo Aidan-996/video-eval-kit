@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import random
 import time
@@ -63,8 +64,53 @@ def _paths(cfg: Config) -> dict[str, Path]:
     }
 
 
-def _gen_params(cfg: Config) -> dict[str, Any]:
-    return {"duration": cfg.run.duration, "aspect_ratio": cfg.run.aspect_ratio}
+def _stable_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _hash16(obj: Any) -> str:
+    return hashlib.sha256(_stable_json(obj).encode("utf-8")).hexdigest()[:16]
+
+
+def adapter_fingerprint(model_cfg) -> str:
+    """Fingerprint of the adapter config so changing endpoint/body invalidates cache."""
+    payload = {
+        "adapter": model_cfg.adapter,
+        "endpoint": model_cfg.endpoint,
+        "method": model_cfg.method,
+        "headers": model_cfg.headers,
+        "body": model_cfg.body,
+        "id_path": model_cfg.id_path,
+        "result_path": model_cfg.result_path,
+        "poll": model_cfg.poll.model_dump() if model_cfg.poll else None,
+    }
+    return _hash16(payload)
+
+
+def judge_fingerprint(cfg: Config) -> str:
+    j = cfg.judge
+    return _hash16(
+        {
+            "type": j.type,
+            "base_url": j.base_url,
+            "model": j.model,
+            "frames": j.frames,
+            "frame_width": j.frame_width,
+            "temperature": j.temperature,
+        }
+    )
+
+
+def score_fingerprint(prompt: str, cfg: Config) -> str:
+    """Fingerprint tying a score/vote to the prompt text and judge config."""
+    return _hash16({"prompt": prompt, "judge": judge_fingerprint(cfg)})
+
+
+def _gen_params(cfg: Config, model_cfg=None) -> dict[str, Any]:
+    params: dict[str, Any] = {"duration": cfg.run.duration, "aspect_ratio": cfg.run.aspect_ratio}
+    if model_cfg is not None:
+        params["adapter"] = adapter_fingerprint(model_cfg)
+    return params
 
 
 def _probe_of(gen: Generation) -> dict[str, Any]:
@@ -86,14 +132,14 @@ async def run_generation(
         prompts = prompts[:limit]
     models = [m for m in cfg.models if not only_models or m.name in only_models]
     paths = _paths(cfg)
-    params = _gen_params(cfg)
     summary: dict[str, Any] = {"planned": 0, "generated": 0, "skipped": 0, "failed": 0, "errors": [], "cost_estimate": 0.0}
 
     with Cache(paths["cache"]) as cache:
         pending: list[tuple[Any, Prompt, str]] = []
         for m in models:
+            m_params = _gen_params(cfg, m)
             for p in prompts:
-                key = make_key(m.name, p.id, p.prompt, params)
+                key = make_key(m.name, p.id, p.prompt, m_params)
                 existing = cache.get(key)
                 if existing and existing.status == "ok" and existing.video_path and Path(existing.video_path).exists():
                     summary["skipped"] += 1
@@ -121,7 +167,7 @@ async def run_generation(
                 last_err: Exception | None = None
                 for attempt in range(cfg.run.retries + 1):
                     try:
-                        result = await adapter.generate(p.prompt, out_dir, p.id, params)
+                        result = await adapter.generate(p.prompt, out_dir, p.id, _gen_params(cfg, m))
                         probe_data = await asyncio.to_thread(media_probe, result.video_path)
                         meta = {"adapter_meta": result.meta, "probe": probe_data,
                                 "use_case": p.use_case, "capability": p.capability}
@@ -150,6 +196,8 @@ async def run_scoring(
     limit: int | None = None,
     only_models: list[str] | None = None,
     force: bool = False,
+    dry_run: bool = False,
+    max_calls: int | None = None,
 ) -> dict[str, Any]:
     prompts = {p.id: p for p in load_prompts(cfg.prompts_path)}
     if limit is not None:
@@ -157,7 +205,15 @@ async def run_scoring(
         prompts = {k: v for k, v in prompts.items() if k in keep}
     models = [m for m in cfg.models if not only_models or m.name in only_models]
     paths = _paths(cfg)
-    summary: dict[str, Any] = {"scored": 0, "skipped": 0, "failed": 0, "errors": []}
+    summary: dict[str, Any] = {
+        "planned": 0,
+        "scored": 0,
+        "skipped": 0,
+        "failed": 0,
+        "remaining": 0,
+        "cost_estimate": 0.0,
+        "errors": [],
+    }
 
     with Cache(paths["cache"]) as cache:
         jobs: list[Generation] = []
@@ -167,9 +223,26 @@ async def run_scoring(
                     continue
                 out_file = paths["scores"] / m.name / f"{gen.prompt_id}.json"
                 if out_file.exists() and not force:
-                    summary["skipped"] += 1
-                    continue
+                    try:
+                        cached = json.loads(out_file.read_text(encoding="utf-8"))
+                    except (json.JSONDecodeError, OSError):
+                        cached = {}
+                    if cached.get("fingerprint") == score_fingerprint(gen.prompt, cfg):
+                        summary["skipped"] += 1
+                        continue
                 jobs.append(gen)
+
+        summary["planned"] = len(jobs)
+        if cfg.judge.price_per_call:
+            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * len(jobs), 4)
+        if dry_run or not jobs:
+            return summary
+
+        effective_cap = max_calls if max_calls is not None else cfg.run.max_score_calls
+        if effective_cap is not None:
+            effective_cap = max(0, int(effective_cap))
+            summary["remaining"] = max(0, len(jobs) - effective_cap)
+            jobs = jobs[:effective_cap]
         if not jobs:
             return summary
 
@@ -193,6 +266,7 @@ async def run_scoring(
                         "prompt": gen.prompt,
                         "use_case": pr.use_case,
                         "capability": pr.capability,
+                        "fingerprint": score_fingerprint(gen.prompt, cfg),
                         "scores": res.scores,
                         "overall": res.overall,
                         "rationale": res.rationale,
@@ -229,16 +303,31 @@ async def run_pairwise(
     cfg: Config,
     limit: int | None = None,
     only_models: list[str] | None = None,
+    dry_run: bool = False,
+    max_calls: int | None = None,
 ) -> dict[str, Any]:
     prompts = load_prompts(cfg.prompts_path)
     if limit is not None:
         prompts = prompts[:limit]
     model_names = [m.name for m in cfg.models if not only_models or m.name in only_models]
     paths = _paths(cfg)
-    summary: dict[str, Any] = {"new_votes": 0, "existing": 0, "failed": 0, "errors": [], "connected": True}
+    summary: dict[str, Any] = {
+        "planned": 0,
+        "new_votes": 0,
+        "existing": 0,
+        "failed": 0,
+        "remaining": 0,
+        "cost_estimate": 0.0,
+        "errors": [],
+        "connected": True,
+    }
 
     existing = load_votes(paths["votes"])
-    seen = {(v["prompt_id"], v["model_a"], v["model_b"]) for v in existing}
+    seen = {
+        (v["prompt_id"], v["model_a"], v["model_b"])
+        for v in existing
+        if v.get("fingerprint") == score_fingerprint(v.get("prompt", ""), cfg)
+    }
     summary["existing"] = len(existing)
 
     with Cache(paths["cache"]) as cache:
@@ -262,6 +351,17 @@ async def run_pairwise(
                 swap = rng_master.random() < 0.5
                 pairs.append((p, canonical[0], canonical[1], swap))
 
+        summary["planned"] = len(pairs)
+        if cfg.judge.price_per_call:
+            summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * len(pairs), 4)
+        if dry_run or not pairs:
+            return summary
+
+        effective_cap = max_calls if max_calls is not None else cfg.run.max_battle_calls
+        if effective_cap is not None:
+            effective_cap = max(0, int(effective_cap))
+            summary["remaining"] = max(0, len(pairs) - effective_cap)
+            pairs = pairs[:effective_cap]
         if not pairs:
             return summary
 
@@ -312,6 +412,7 @@ async def run_pairwise(
                         "model_b": mb,
                         "winner": outcome,
                         "presentation": {"first": first_model, "second": second_model},
+                        "fingerprint": score_fingerprint(p.prompt, cfg),
                         "rationale": res.rationale,
                         "ts": time.time(),
                     }
@@ -328,7 +429,7 @@ async def run_pairwise(
         finally:
             await judge.aclose()
 
-    all_votes = load_votes(paths["votes"])
+    all_votes = [v for v in load_votes(paths["votes"]) if v.get("fingerprint") == score_fingerprint(v.get("prompt", ""), cfg)]
     if all_votes:
         summary["connected"] = is_connected(all_votes)
     return summary
@@ -344,9 +445,13 @@ def load_score_records(cfg: Config) -> list[dict[str, Any]]:
         return records
     for f in sorted(paths["scores"].rglob("*.json")):
         try:
-            records.append(json.loads(f.read_text(encoding="utf-8")))
+            rec = json.loads(f.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             continue
+        # ignore scores produced with a different prompt text or judge config
+        if rec.get("fingerprint") != score_fingerprint(rec.get("prompt", ""), cfg):
+            continue
+        records.append(rec)
     return records
 
 
@@ -394,7 +499,11 @@ def build_report(cfg: Config) -> dict[str, Any]:
         score_records, "capability", n_boot=cfg.run.n_boot, seed=cfg.run.seed
     )
 
-    votes = load_votes(paths["votes"])
+    votes = [
+        v
+        for v in load_votes(paths["votes"])
+        if v.get("fingerprint") == score_fingerprint(v.get("prompt", ""), cfg)
+    ]
     pairwise = fit_elo(
         votes,
         anchor=cfg.run.elo_anchor,
