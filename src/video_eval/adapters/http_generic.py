@@ -1,26 +1,8 @@
-"""Configurable REST adapter.
-
-Supports the common video API shapes:
-
-1. Synchronous JSON: create call returns a video URL or base64 blob
-   (``result_path`` + ``result_encoding``).
-2. Synchronous binary: create call returns video bytes directly
-   (``response_mode: binary``).
-3. Asynchronous: create call returns a job id (``id_path``), then poll
-   ``poll.url`` until ``poll.status_path`` hits a done value, then download
-   ``poll.video_url_path`` (URL or base64 via ``poll.video_encoding``).
-
-Request bodies can be JSON or form-urlencoded (``body_format``); query string
-parameters go in ``params``. Template placeholders like ``{{prompt}}`` and
-``{{id}}`` are substituted in params, headers, URLs and request bodies.
-Dotted paths (``a.b.0.c``) are used to dig into JSON responses.
-"""
+"""Configurable REST adapter supporting sync/async and JSON/form/binary shapes."""
 
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import time
 from pathlib import Path
 from typing import Any
@@ -30,59 +12,9 @@ import httpx
 from ..config import ModelConfig
 from ..http_retry import request_with_retry
 from .base import GenerationResult, ModelAdapter
+from .templates import MISSING, decode_base64_video, dig, render_template
 
-_MISSING = object()
-
-
-def dig(obj: Any, path: str | None) -> Any:
-    """Resolve a dotted path like ``data.0.video_url`` inside nested JSON."""
-    if path is None:
-        return obj
-    cur = obj
-    for part in path.split("."):
-        if part == "":
-            continue
-        if isinstance(cur, list):
-            try:
-                cur = cur[int(part)]
-            except (ValueError, IndexError):
-                return _MISSING
-        elif isinstance(cur, dict):
-            if part not in cur:
-                return _MISSING
-            cur = cur[part]
-        else:
-            return _MISSING
-    return cur
-
-
-def render_template(value: Any, ctx: dict[str, str]) -> Any:
-    """Recursively replace ``{{key}}`` placeholders in strings."""
-
-    def sub(s: str) -> str:
-        out = s
-        for k, v in ctx.items():
-            out = out.replace("{{" + k + "}}", v)
-        return out
-
-    if isinstance(value, str):
-        return sub(value)
-    if isinstance(value, list):
-        return [render_template(v, ctx) for v in value]
-    if isinstance(value, dict):
-        return {sub(str(k)): render_template(v, ctx) for k, v in value.items()}
-    return value
-
-
-def decode_base64_video(value: str) -> bytes:
-    """Decode raw base64 or a ``data:video/...;base64,`` payload."""
-    payload = value.strip()
-    if payload.startswith("data:") and "," in payload:
-        payload = payload.split(",", 1)[1]
-    try:
-        return base64.b64decode(payload, validate=False)
-    except (binascii.Error, ValueError) as e:
-        raise RuntimeError(f"invalid base64 video payload: {e}") from e
+_MISSING = MISSING
 
 
 class HttpGenericAdapter(ModelAdapter):
@@ -113,55 +45,14 @@ class HttpGenericAdapter(ModelAdapter):
         if not endpoint:
             raise RuntimeError(f"model '{cfg.name}' has no endpoint configured")
 
-        if cfg.body_format == "multipart":
-            handles = {k: Path(v).open("rb") for k, v in cfg.files.items()}
-            try:
-                resp = await request_with_retry(
-                    self._client,
-                    cfg.method,
-                    endpoint,
-                    headers=headers,
-                    params=qparams,
-                    data=body,
-                    files=handles,
-                    timeout=self._timeout,
-                )
-            finally:
-                for h in handles.values():
-                    h.close()
-        elif cfg.body_format == "form":
-            resp = await request_with_retry(
-                self._client,
-                cfg.method,
-                endpoint,
-                headers=headers,
-                params=qparams,
-                data=body,
-                timeout=self._timeout,
-            )
-        else:
-            resp = await request_with_retry(
-                self._client,
-                cfg.method,
-                endpoint,
-                headers=headers,
-                params=qparams,
-                json=body,
-                timeout=self._timeout,
-            )
+        resp = await self._create_request(cfg, endpoint, headers, qparams, body)
 
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"{stem}.mp4"
-
         if cfg.response_mode == "binary":
-            out_path.write_bytes(resp.content)
-            if out_path.stat().st_size == 0:
-                raise RuntimeError("endpoint returned empty binary video response")
-            meta = {"response_mode": "binary", "content_type": resp.headers.get("content-type")}
-            return GenerationResult(video_path=out_path, meta=meta)
+            return _write_binary(resp, out_path)
 
         data = resp.json()
-
         if cfg.result_path:
             value = dig(data, cfg.result_path)
             if value is _MISSING or not isinstance(value, str):
@@ -182,6 +73,28 @@ class HttpGenericAdapter(ModelAdapter):
             await self._download(value, out_path)
             meta = {"job_id": job_id, "video_url": value, "raw": data}
         return GenerationResult(video_path=out_path, meta=meta, raw=data)
+
+    async def _create_request(
+        self,
+        cfg: ModelConfig,
+        endpoint: str,
+        headers: dict[str, str],
+        qparams: Any,
+        body: Any,
+    ) -> httpx.Response:
+        common = {"headers": headers, "params": qparams, "timeout": self._timeout}
+        if cfg.body_format == "multipart":
+            handles = {k: Path(v).open("rb") for k, v in cfg.files.items()}
+            try:
+                return await request_with_retry(
+                    self._client, cfg.method, endpoint, data=body, files=handles, **common
+                )
+            finally:
+                for h in handles.values():
+                    h.close()
+        if cfg.body_format == "form":
+            return await request_with_retry(self._client, cfg.method, endpoint, data=body, **common)
+        return await request_with_retry(self._client, cfg.method, endpoint, json=body, **common)
 
     async def _poll(self, job_id: str) -> tuple[str, str]:
         cfg: ModelConfig = self.cfg
@@ -228,6 +141,14 @@ class HttpGenericAdapter(ModelAdapter):
                     f.write(chunk)
         if out_path.stat().st_size == 0:
             raise RuntimeError(f"downloaded empty video from {url}")
+
+
+def _write_binary(resp: httpx.Response, out_path: Path) -> GenerationResult:
+    out_path.write_bytes(resp.content)
+    if out_path.stat().st_size == 0:
+        raise RuntimeError("endpoint returned empty binary video response")
+    meta = {"response_mode": "binary", "content_type": resp.headers.get("content-type")}
+    return GenerationResult(video_path=out_path, meta=meta)
 
 
 def cfg_poll_timeout(cfg: ModelConfig) -> float:

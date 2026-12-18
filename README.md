@@ -92,17 +92,29 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 ```
 src/video_eval/
   config.py              # YAML 配置 + pydantic 校验 + ${ENV} 展开
-  adapters/              # base / http_generic / mock
   cache.py               # SQLite 缓存，断点续跑
-  runner.py              # 生成 / 评分 / 盲测 / 排名编排
-  probes/media.py        # ffprobe / ffmpeg 探针，Pillow 回退
-  judges/                # scheme / frames / vlm_judge / mock
-  stats/                 # aggregate（bootstrap CI）/ bradley_terry（Elo + 排名区间）
-  report.py              # Markdown / HTML 报告
-  cli.py                 # typer CLI
+  http_retry.py          # 429/503 + Retry-After 重试
+  runner.py              # 兼容门面（转发到 pipeline）
+  pipeline/              # 编排层，按阶段拆分
+    state.py             # Prompt / 路径 / 生成记录辅助
+    fingerprints.py      # 适配器 / 裁判 / 评分指纹
+    planning.py          # 连通性优先的配对调度
+    generation.py        # 批量生成 + provider 并发限制
+    scoring.py           # 点式 VLM 评分
+    battles.py           # 两两盲测投票
+    ranking.py           # Elo / 聚合排名与报告数据
+    probes_summary.py    # 探针与耗时统计
+  adapters/              # base / templates / http_generic / mock
+  probes/                # media（Pillow 回退）/ ffmpeg（ffprobe/ffmpeg）
+  judges/                # scheme / frames / json_parse / vlm_prompts / vlm_judge / mock
+  stats/                 # aggregate（cluster bootstrap）/ bradley_terry（Elo + 排名区间）
+  report.py              # 报告门面 -> report_tables / render_md / render_html
+  cli/                   # Typer 子命令按职责拆分：generate / evaluate / report / utils
 prompts/prompts.jsonl    # 100 条提示词，10 个 use_case × 10 个 capability 完全均衡
 tests/                   # 离线 pytest
 ```
+
+报告除整体 Elo 与点式总分外，还会按 `use_case` / `capability` 分组给出盲测 Elo 与加权总分（数据不足的分组自动跳过），并在探针表中记录每个模型的平均生成耗时。
 
 ## 输出产物
 

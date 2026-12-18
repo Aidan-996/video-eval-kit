@@ -74,10 +74,13 @@ def test_full_pipeline_offline(tmp_path):
     assert all(r["overall"]["mean"] is not None for r in report_data["pointwise"])
     assert report_data["vote_count"] == 9
     assert report_data["score_count"] == 9
+    assert "pairwise_by_use_case" in report_data and "pairwise_by_capability" in report_data
+    assert all(p.get("avg_generation_s") is not None for p in report_data["probes"])
 
     md = render_markdown(report_data)
     html = render_html(report_data)
     assert "mock-gamma" in md and "mock-alpha" in md
+    assert "盲测 Elo 按能力维度" in md
     assert "<table>" in html and "mock-beta" in html
 
     # report.json must be valid JSON
@@ -143,7 +146,7 @@ def test_plan_pairs_keeps_comparison_graph_connected():
 
 
 def test_provider_concurrency_limit(tmp_path, monkeypatch):
-    import video_eval.runner as runner_mod
+    import video_eval.pipeline.generation as gen_mod
     from video_eval.adapters.mock import MockAdapter
 
     cfg = load_config(_write_cfg(tmp_path))
@@ -168,7 +171,7 @@ def test_provider_concurrency_limit(tmp_path, monkeypatch):
                 active[prov] -= 1
 
     monkeypatch.setattr(
-        runner_mod,
+        gen_mod,
         "build_adapter",
         lambda m, client=None, timeout=60.0: SlowAdapter(m),
     )
