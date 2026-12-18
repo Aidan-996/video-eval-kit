@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import math
-
 from video_eval.stats.aggregate import aggregate_by_group, aggregate_scores, bootstrap_mean_ci
 
 

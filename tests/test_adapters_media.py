@@ -13,7 +13,13 @@ from video_eval.adapters.mock import MockAdapter
 from video_eval.config import ModelConfig, PollConfig
 from video_eval.judges import build_judge
 from video_eval.judges import frames as frames_mod
-from video_eval.judges.frames import MediaToolMissingError, extract_frames, make_montage, montage_for, require_ffmpeg_for
+from video_eval.judges.frames import (
+    MediaToolMissingError,
+    extract_frames,
+    make_montage,
+    montage_for,
+    require_ffmpeg_for,
+)
 from video_eval.probes.media import probe
 
 
@@ -192,6 +198,67 @@ def test_http_retry_honours_retry_after():
     assert resp.status_code == 200
     assert calls["n"] == 2
     assert slept == [7.0]
+
+
+def test_http_generic_form_params_and_base64(tmp_path):
+    import base64
+
+    payload = b"base64-video-bytes"
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["query"] = dict(request.url.params)
+        seen["content_type"] = request.headers.get("content-type", "")
+        seen["body"] = request.content.decode()
+        return httpx.Response(200, json={"data": {"b64": base64.b64encode(payload).decode()}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        params={"style": "{{prompt}}"},
+        body={"prompt": "{{prompt}}", "duration": "10"},
+        body_format="form",
+        result_path="data.b64",
+        result_encoding="base64",
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        res = await adapter.generate("hello", tmp_path, "p1", {})
+        await client.aclose()
+        return res
+
+    res = asyncio.run(go())
+    assert res.video_path.read_bytes() == payload
+    assert seen["query"] == {"style": "hello"}
+    assert "application/x-www-form-urlencoded" in str(seen["content_type"])
+    assert "prompt=hello" in str(seen["body"])
+
+
+def test_http_generic_binary_response(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"raw-mp4", headers={"content-type": "video/mp4"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        response_mode="binary",
+        result_path="unused",
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        res = await adapter.generate("hello", tmp_path, "p1", {})
+        await client.aclose()
+        return res
+
+    res = asyncio.run(go())
+    assert res.video_path.read_bytes() == b"raw-mp4"
+    assert res.meta["response_mode"] == "binary"
 
 
 def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):

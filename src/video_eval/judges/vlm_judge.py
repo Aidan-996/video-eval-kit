@@ -17,7 +17,7 @@ import httpx
 from ..http_retry import request_with_retry
 from .base import Judge, PairwiseResult, ScoreResult
 from .frames import image_to_data_uri, montage_for
-from .scheme import AUDIO_DIMENSIONS, DIMENSIONS, rubric_text
+from .scheme import AUDIO_DIMENSIONS, DIMENSIONS
 
 
 def parse_json_object(text: str) -> dict[str, Any]:
@@ -136,7 +136,7 @@ class VLMJudge(Judge):
 - 本次没有音频输入，audio_sync 和 dialogue_lipsync 必须填 null（不要根据画面猜测声音）。
 - 只输出一个 JSON 对象，不要输出其他任何文字：
 {{"scores": {{"physics": 0, "composition": 0, "anatomy": 0, "lighting_material": 0, "multi_scene": 0, "camera_control": 0, "text_rendering": 0, "consistency": 0, "audio_sync": null, "dialogue_lipsync": null}}, "rationale": "一句话理由"}}"""
-        content = [
+        content: list[dict[str, Any]] = [
             {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": image_to_data_uri(montage)}},
         ]
@@ -166,7 +166,7 @@ class VLMJudge(Judge):
             return samples[0]
         merged: dict[str, float | None] = {}
         for k in DIMENSIONS:
-            vals = [s.scores[k] for s in samples if s.scores.get(k) is not None]
+            vals: list[float] = [float(v) for s in samples if (v := s.scores.get(k)) is not None]
             merged[k] = round(sum(vals) / len(vals), 3) if vals else None
         rationale = " | ".join(s.rationale for s in samples if s.rationale)
         return ScoreResult(
@@ -196,7 +196,7 @@ class VLMJudge(Judge):
 
 只输出一个 JSON 对象，不要输出其他任何文字：
 {{"winner": "A" 或 "B" 或 "tie", "rationale": "一句话理由"}}"""
-        content = [
+        content: list[dict[str, Any]] = [
             {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": image_to_data_uri(ma)}},
             {"type": "image_url", "image_url": {"url": image_to_data_uri(mb)}},
@@ -238,7 +238,7 @@ class VLMJudge(Judge):
 def _weighted(scores: dict[str, float | None]) -> float | None:
     total = 0.0
     wsum = 0.0
-    for k, (label, desc, w) in DIMENSIONS.items():
+    for k, (_label, _desc, w) in DIMENSIONS.items():
         v = scores.get(k)
         if v is None:
             continue

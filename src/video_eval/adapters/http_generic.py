@@ -1,19 +1,26 @@
 """Configurable REST adapter.
 
-Supports two common API shapes:
+Supports the common video API shapes:
 
-1. Synchronous: create call returns a video URL directly (`result_path`).
-2. Asynchronous: create call returns a job id (`id_path`), then poll `poll.url`
-   until `poll.status_path` hits a done value, finally download `poll.video_url_path`.
+1. Synchronous JSON: create call returns a video URL or base64 blob
+   (``result_path`` + ``result_encoding``).
+2. Synchronous binary: create call returns video bytes directly
+   (``response_mode: binary``).
+3. Asynchronous: create call returns a job id (``id_path``), then poll
+   ``poll.url`` until ``poll.status_path`` hits a done value, then download
+   ``poll.video_url_path`` (URL or base64 via ``poll.video_encoding``).
 
-Template placeholders like ``{{prompt}}`` and ``{{id}}`` are substituted in
-headers, URLs and request bodies. ``{field}`` dotted paths are used to dig
-into JSON responses.
+Request bodies can be JSON or form-urlencoded (``body_format``); query string
+parameters go in ``params``. Template placeholders like ``{{prompt}}`` and
+``{{id}}`` are substituted in params, headers, URLs and request bodies.
+Dotted paths (``a.b.0.c``) are used to dig into JSON responses.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import time
 from pathlib import Path
 from typing import Any
@@ -23,7 +30,6 @@ import httpx
 from ..config import ModelConfig
 from ..http_retry import request_with_retry
 from .base import GenerationResult, ModelAdapter
-
 
 _MISSING = object()
 
@@ -68,6 +74,17 @@ def render_template(value: Any, ctx: dict[str, str]) -> Any:
     return value
 
 
+def decode_base64_video(value: str) -> bytes:
+    """Decode raw base64 or a ``data:video/...;base64,`` payload."""
+    payload = value.strip()
+    if payload.startswith("data:") and "," in payload:
+        payload = payload.split(",", 1)[1]
+    try:
+        return base64.b64decode(payload, validate=False)
+    except (binascii.Error, ValueError) as e:
+        raise RuntimeError(f"invalid base64 video payload: {e}") from e
+
+
 class HttpGenericAdapter(ModelAdapter):
     def __init__(
         self,
@@ -91,36 +108,66 @@ class HttpGenericAdapter(ModelAdapter):
         ctx = {"prompt": prompt}
         headers = render_template(cfg.headers, ctx)
         body = render_template(cfg.body, ctx)
+        qparams = render_template(cfg.params, ctx) if cfg.params else None
+        endpoint = cfg.endpoint
+        if not endpoint:
+            raise RuntimeError(f"model '{cfg.name}' has no endpoint configured")
 
-        resp = await request_with_retry(
-            self._client,
-            cfg.method,
-            cfg.endpoint,
-            headers=headers,
-            json=body,
-            timeout=self._timeout,
-        )
-        data = resp.json()
-
-        if cfg.result_path:
-            video_url = dig(data, cfg.result_path)
-            if video_url is _MISSING or not isinstance(video_url, str):
-                raise RuntimeError(f"result_path '{cfg.result_path}' not found in response: {data}")
-            job_id = None
+        if cfg.body_format == "form":
+            resp = await request_with_retry(
+                self._client,
+                cfg.method,
+                endpoint,
+                headers=headers,
+                params=qparams,
+                data=body,
+                timeout=self._timeout,
+            )
         else:
-            job_id = dig(data, cfg.id_path)
-            if job_id is _MISSING:
-                raise RuntimeError(f"id_path '{cfg.id_path}' not found in response: {data}")
-            job_id = str(job_id)
-            video_url = await self._poll(str(job_id))
+            resp = await request_with_retry(
+                self._client,
+                cfg.method,
+                endpoint,
+                headers=headers,
+                params=qparams,
+                json=body,
+                timeout=self._timeout,
+            )
 
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"{stem}.mp4"
-        await self._download(video_url, out_path)
-        meta = {"job_id": job_id, "video_url": video_url, "raw": data}
+
+        if cfg.response_mode == "binary":
+            out_path.write_bytes(resp.content)
+            if out_path.stat().st_size == 0:
+                raise RuntimeError("endpoint returned empty binary video response")
+            meta = {"response_mode": "binary", "content_type": resp.headers.get("content-type")}
+            return GenerationResult(video_path=out_path, meta=meta)
+
+        data = resp.json()
+
+        if cfg.result_path:
+            value = dig(data, cfg.result_path)
+            if value is _MISSING or not isinstance(value, str):
+                raise RuntimeError(f"result_path '{cfg.result_path}' not found in response: {data}")
+            job_id: str | None = None
+            encoding: str = cfg.result_encoding
+        else:
+            raw_id = dig(data, cfg.id_path)
+            if raw_id is _MISSING:
+                raise RuntimeError(f"id_path '{cfg.id_path}' not found in response: {data}")
+            job_id = str(raw_id)
+            value, encoding = await self._poll(job_id)
+
+        if encoding == "base64":
+            out_path.write_bytes(decode_base64_video(value))
+            meta = {"job_id": job_id, "encoding": "base64", "raw": data}
+        else:
+            await self._download(value, out_path)
+            meta = {"job_id": job_id, "video_url": value, "raw": data}
         return GenerationResult(video_path=out_path, meta=meta, raw=data)
 
-    async def _poll(self, job_id: str) -> str:
+    async def _poll(self, job_id: str) -> tuple[str, str]:
         cfg: ModelConfig = self.cfg
         poll = cfg.poll
         assert poll is not None
@@ -144,12 +191,12 @@ class HttpGenericAdapter(ModelAdapter):
             status = dig(data, poll.status_path)
             status_s = str(status).lower() if status is not _MISSING else ""
             if status_s in {s.lower() for s in poll.done_values}:
-                video_url = dig(data, poll.video_url_path)
-                if video_url is _MISSING or not isinstance(video_url, str):
+                video_value = dig(data, poll.video_url_path)
+                if video_value is _MISSING or not isinstance(video_value, str):
                     raise RuntimeError(
                         f"video_url_path '{poll.video_url_path}' not found in poll response: {data}"
                     )
-                return video_url
+                return video_value, poll.video_encoding
             if status_s in {s.lower() for s in poll.failed_values}:
                 raise RuntimeError(f"generation job {job_id} failed: {data}")
             if time.monotonic() >= deadline:
@@ -157,7 +204,8 @@ class HttpGenericAdapter(ModelAdapter):
             await asyncio.sleep(poll.interval)
 
     async def _download(self, url: str, out_path: Path) -> None:
-        async with self._client.stream("GET", url, timeout=self._timeout) as resp:
+        headers = self.cfg.download_headers or None
+        async with self._client.stream("GET", url, headers=headers, timeout=self._timeout) as resp:
             resp.raise_for_status()
             with out_path.open("wb") as f:
                 async for chunk in resp.aiter_bytes():

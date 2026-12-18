@@ -78,10 +78,15 @@ def adapter_fingerprint(model_cfg) -> str:
         "adapter": model_cfg.adapter,
         "endpoint": model_cfg.endpoint,
         "method": model_cfg.method,
+        "params": model_cfg.params,
         "headers": model_cfg.headers,
         "body": model_cfg.body,
+        "body_format": model_cfg.body_format,
+        "response_mode": model_cfg.response_mode,
         "id_path": model_cfg.id_path,
         "result_path": model_cfg.result_path,
+        "result_encoding": model_cfg.result_encoding,
+        "download_headers": model_cfg.download_headers,
         "poll": model_cfg.poll.model_dump() if model_cfg.poll else None,
     }
     return _hash16(payload)
@@ -117,6 +122,12 @@ def _gen_params(cfg: Config, model_cfg=None) -> dict[str, Any]:
 def _probe_of(gen: Generation) -> dict[str, Any]:
     p = gen.meta.get("probe") if isinstance(gen.meta, dict) else None
     return p if isinstance(p, dict) else {}
+
+
+def _require_video_path(gen: Generation) -> Path:
+    if not gen.video_path:
+        raise RuntimeError(f"generation {gen.model}/{gen.prompt_id} has no video_path")
+    return Path(gen.video_path)
 
 
 # --------------------------------------------------------------------------- #
@@ -249,7 +260,7 @@ async def run_scoring(
 
         # fail fast before spending judge API calls if videos can't be decoded
         for gen in jobs:
-            require_ffmpeg_for(Path(gen.video_path))
+            require_ffmpeg_for(_require_video_path(gen))
 
         judge = build_judge(cfg.judge)
         sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
@@ -258,7 +269,7 @@ async def run_scoring(
             async with sem:
                 pr = prompts[gen.prompt_id]
                 try:
-                    res = await judge.score(Path(gen.video_path), gen.prompt, _probe_of(gen))
+                    res = await judge.score(_require_video_path(gen), gen.prompt, _probe_of(gen))
                     out_file = paths["scores"] / gen.model / f"{gen.prompt_id}.json"
                     out_file.parent.mkdir(parents=True, exist_ok=True)
                     payload = {
@@ -439,8 +450,8 @@ async def run_pairwise(
 
         # fail fast before spending judge API calls if videos can't be decoded
         for p, ma, mb, _sw in pairs:
-            require_ffmpeg_for(Path(gens[(ma, p.id)].video_path))
-            require_ffmpeg_for(Path(gens[(mb, p.id)].video_path))
+            require_ffmpeg_for(_require_video_path(gens[(ma, p.id)]))
+            require_ffmpeg_for(_require_video_path(gens[(mb, p.id)]))
 
         judge = build_judge(cfg.judge)
         sem = asyncio.Semaphore(max(1, cfg.run.concurrency))
@@ -457,8 +468,8 @@ async def run_pairwise(
                     first_gen, second_gen = ga, gb
                 try:
                     res = await judge.compare(
-                        Path(first_gen.video_path),
-                        Path(second_gen.video_path),
+                        _require_video_path(first_gen),
+                        _require_video_path(second_gen),
                         p.prompt,
                         _probe_of(first_gen),
                         _probe_of(second_gen),

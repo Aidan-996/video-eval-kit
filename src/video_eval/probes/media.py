@@ -10,10 +10,9 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from PIL import Image, ImageSequence
-
 
 _FFPROBE = shutil.which("ffprobe")
 _FFMPEG = shutil.which("ffmpeg")
@@ -103,8 +102,8 @@ def _frame_stats(frames: list[Image.Image]) -> dict[str, float]:
     means = [sum(px) / len(px) for px in pixels]
     black = sum(1 for m in means if m < 8.0) / len(means)
     frozen = 0
-    for a, b in zip(pixels, pixels[1:]):
-        diff = sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+    for a, b in zip(pixels, pixels[1:], strict=False):
+        diff = sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
         if diff < 0.5:
             frozen += 1
     freeze_ratio = frozen / max(1, len(pixels) - 1)
@@ -169,10 +168,13 @@ def probe(path: str | Path) -> dict[str, Any]:
 def _ffmpeg_stats(path: Path) -> dict[str, float]:
     """Use ffmpeg's blackdetect/freezedetect for rough ratios."""
     out: dict[str, float] = {"black_ratio": 0.0, "freeze_ratio": 0.0}
+    ffmpeg = _FFMPEG
+    if not ffmpeg:
+        return out
     try:
         proc = subprocess.run(
             [
-                _FFMPEG,
+                ffmpeg,
                 "-hide_banner",
                 "-i",
                 str(path),

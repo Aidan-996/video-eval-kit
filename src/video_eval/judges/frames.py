@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageSequence, ImageDraw
+from PIL import Image, ImageDraw, ImageSequence
 
 _FFMPEG = shutil.which("ffmpeg")
 
@@ -63,11 +63,12 @@ def extract_frames(path: Path, k: int, width: int = 320) -> list[Image.Image]:
 
 
 def _extract_ffmpeg(path: Path, k: int) -> list[Image.Image]:
-    # get duration first via ffprobe-less approach: use ffmpeg output is messy,
-    # so sample by fps: duration unknown -> try with select filter using n frames.
-    # Use ffprobe if present through probes helper.
+    # get duration first via probe helper; if unknown, fall back to first k frames
     from ..probes.media import probe
 
+    ffmpeg = _FFMPEG
+    if not ffmpeg:
+        return []
     info = probe(path)
     duration = info.get("duration") or 0
     frames: list[Image.Image] = []
@@ -79,7 +80,7 @@ def _extract_ffmpeg(path: Path, k: int) -> list[Image.Image]:
                     out = Path(td) / "f.png"
                     proc = subprocess.run(
                         [
-                            _FFMPEG,
+                            ffmpeg,
                             "-hide_banner",
                             "-loglevel",
                             "error",
@@ -103,7 +104,7 @@ def _extract_ffmpeg(path: Path, k: int) -> list[Image.Image]:
                 pattern = str(Path(td) / "f%03d.png")
                 subprocess.run(
                     [
-                        _FFMPEG,
+                        ffmpeg,
                         "-hide_banner",
                         "-loglevel",
                         "error",

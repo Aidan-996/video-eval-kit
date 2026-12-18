@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -84,27 +85,40 @@ def aggregate_scores(
     for r in records:
         by_model.setdefault(r["model"], []).append(r)
 
+    def overall_getter(r: dict[str, Any]) -> Any:
+        return r.get("overall")
+
+    def dim_getter(dim: str) -> Callable[[dict[str, Any]], Any]:
+        def _get(r: dict[str, Any]) -> Any:
+            scores = r.get("scores")
+            return scores.get(dim) if isinstance(scores, dict) else None
+
+        return _get
+
     names = models if models is not None else sorted(by_model)
     rows: list[dict[str, Any]] = []
     for name in names:
         recs = by_model.get(name, [])
-        overall_clusters = _clusters_for(recs, lambda r: r.get("overall"))
+        overall_clusters = _clusters_for(recs, overall_getter)
         overall_vals = [v for c in overall_clusters for v in c]
         dim_rows: dict[str, dict[str, float | None]] = {}
         for dim in DIMENSIONS:
-            clusters = _clusters_for(
-                recs,
-                lambda r, d=dim: (r.get("scores") or {}).get(d) if isinstance(r.get("scores"), dict) else None,
-            )
+            clusters = _clusters_for(recs, dim_getter(dim))
             vals = [v for c in clusters for v in c]
             if vals:
                 lo, hi = cluster_bootstrap_ci(clusters, n_boot=n_boot, seed=seed)
                 dim_rows[dim] = {"mean": round(float(np.mean(vals)), 3), "ci_low": lo, "ci_high": hi, "n": len(vals)}
             else:
-                dim_rows[dim] = {"mean": None, "ci_low": None, "ci_high": None, "n": 0}
+                empty: dict[str, float | None] = {"mean": None, "ci_low": None, "ci_high": None, "n": 0}
+                dim_rows[dim] = empty
         if overall_vals:
             lo, hi = cluster_bootstrap_ci(overall_clusters, n_boot=n_boot, seed=seed)
-            overall = {"mean": round(float(np.mean(overall_vals)), 3), "ci_low": lo, "ci_high": hi, "n": len(overall_vals)}
+            overall: dict[str, float | None] = {
+                "mean": round(float(np.mean(overall_vals)), 3),
+                "ci_low": lo,
+                "ci_high": hi,
+                "n": len(overall_vals),
+            }
         else:
             overall = {"mean": None, "ci_low": None, "ci_high": None, "n": 0}
         rows.append({"model": name, "n": len(recs), "overall": overall, "dimensions": dim_rows})

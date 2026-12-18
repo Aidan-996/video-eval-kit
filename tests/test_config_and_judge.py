@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import pytest
-
 import json
 
+import pytest
 from PIL import Image
 
 from video_eval.config import Config, JudgeConfig, expand_env, load_config
@@ -27,12 +26,12 @@ def test_load_mock_config():
 
 
 def test_http_model_requires_endpoint():
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         Config.model_validate({"models": [{"name": "x", "adapter": "http_generic"}]})
 
 
 def test_vlm_judge_requires_key():
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         Config.model_validate(
             {"models": [{"name": "m", "adapter": "mock"}], "judge": {"type": "vlm", "api_key": ""}}
         )
@@ -83,6 +82,8 @@ async def test_vlm_judge_marks_audio_dims_null(tmp_path):
     async def fake_chat(content):
         # prompt should tell the judge there is no audio input
         assert "不提供音频" in content[0]["text"]
+        # blind judging: model name must not leak into judge prompt
+        assert "mock-alpha" not in content[0]["text"]
         return fake_reply
 
     judge._chat = fake_chat

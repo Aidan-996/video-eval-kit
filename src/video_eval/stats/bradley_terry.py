@@ -12,7 +12,6 @@ from typing import Any
 
 import numpy as np
 
-
 ELO_SCALE = 400.0
 LN10 = float(np.log(10.0))
 

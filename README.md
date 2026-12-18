@@ -66,6 +66,16 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `run.elo_anchor` | 固定 1000 分的锚点模型名；为空则所有模型均值为 1000 |
 | `run.n_boot` | bootstrap 次数（CI 与排名区间；按 prompt 做 cluster bootstrap） |
 
+视频模型适配（`http_generic`）还支持：
+
+| 字段 | 说明 |
+|---|---|
+| `params` | 查询字符串参数（支持 `{{prompt}}` 模板） |
+| `body_format` | `json`（默认）或 `form`（application/x-www-form-urlencoded） |
+| `response_mode` | `json`（默认）或 `binary`（接口直接返回视频字节） |
+| `result_encoding` / `poll.video_encoding` | `url`（默认）或 `base64`（响应字段里是 base64 / data URI 视频） |
+| `download_headers` | 下载视频 URL 时附带的请求头（部分 CDN 需要鉴权） |
+
 > 缓存失效：生成缓存键包含适配器配置指纹（endpoint/body/headers/poll 等），评分与投票记录绑定“提示词文本 + 裁判配置”指纹；修改提示词、换裁判或改模型配置后会自动重新生成/评分，旧记录不会混入报告。
 >
 > 配对调度：`battle` 会优先选择能把模型对比图连通的对局（基于已有同指纹投票做并查集 + 生成森林），再随机填满每条提示词的配额；多模型时不会因为随机抽样导致对比图断裂。
@@ -85,7 +95,7 @@ src/video_eval/
   stats/                 # aggregate（bootstrap CI）/ bradley_terry（Elo + 排名区间）
   report.py              # Markdown / HTML 报告
   cli.py                 # typer CLI
-prompts/prompts.jsonl    # 示例提示词集（use_case / capability 标注）
+prompts/prompts.jsonl    # 100 条提示词，10 个 use_case × 10 个 capability 完全均衡
 tests/                   # 离线 pytest
 ```
 
@@ -101,13 +111,15 @@ out/
   leaderboard.md / leaderboard.html
 ```
 
-## 测试
+## 测试与检查
 
 ```bash
 pytest -q
+ruff check .
+mypy src
 ```
 
-全部离线，不需要 API key。
+全部离线，不需要 API key。`pre-commit` 配置见 `.pre-commit-config.yaml`。
 
 ## 局限
 

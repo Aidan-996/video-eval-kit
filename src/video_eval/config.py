@@ -10,7 +10,6 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-
 _ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -36,6 +35,7 @@ class PollConfig(BaseModel):
     done_values: list[str] = Field(default_factory=lambda: ["succeeded", "completed", "done"])
     failed_values: list[str] = Field(default_factory=lambda: ["failed", "error", "cancelled"])
     video_url_path: str = "video_url"
+    video_encoding: Literal["url", "base64"] = "url"
     interval: float = 5.0
     timeout: float = 600.0
 
@@ -49,10 +49,15 @@ class ModelConfig(BaseModel):
     # http_generic settings
     endpoint: str | None = None
     method: str = "POST"
+    params: dict[str, str] = Field(default_factory=dict)  # query string parameters
     headers: dict[str, str] = Field(default_factory=dict)
     body: dict[str, Any] = Field(default_factory=dict)
+    body_format: Literal["json", "form"] = "json"  # form = application/x-www-form-urlencoded
+    response_mode: Literal["json", "binary"] = "json"  # binary = endpoint returns video bytes directly
     id_path: str | None = None
-    result_path: str | None = None  # direct video URL in the create response
+    result_path: str | None = None  # direct video URL/base64 in the create response
+    result_encoding: Literal["url", "base64"] = "url"
+    download_headers: dict[str, str] = Field(default_factory=dict)
     poll: PollConfig | None = None
 
     # metadata for cost estimates / reporting
@@ -60,7 +65,7 @@ class ModelConfig(BaseModel):
     notes: str | None = None
 
     @model_validator(mode="after")
-    def _validate_http(self) -> "ModelConfig":
+    def _validate_http(self) -> ModelConfig:
         if self.adapter == "http_generic":
             if not self.endpoint:
                 raise ValueError(f"model '{self.name}': adapter http_generic requires 'endpoint'")
@@ -101,7 +106,7 @@ class JudgeConfig(BaseModel):
         return v
 
     @model_validator(mode="after")
-    def _validate_vlm(self) -> "JudgeConfig":
+    def _validate_vlm(self) -> JudgeConfig:
         if self.type == "vlm" and not self.api_key:
             raise ValueError("judge.type=vlm requires judge.api_key (or env var expansion)")
         return self
@@ -134,7 +139,7 @@ class Config(BaseModel):
     base_dir: Path = Path(".")
 
     @model_validator(mode="after")
-    def _validate_models(self) -> "Config":
+    def _validate_models(self) -> Config:
         names = [m.name for m in self.models]
         if not names:
             raise ValueError("config must define at least one model")

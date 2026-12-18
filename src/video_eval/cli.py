@@ -13,7 +13,7 @@ from rich.table import Table
 from . import __version__
 from .config import load_config
 from .report import render_html, render_markdown
-from .runner import build_report, run_generation, run_pairwise, run_scoring, write_rank_report
+from .runner import run_generation, run_pairwise, run_scoring, write_rank_report
 
 app = typer.Typer(add_completion=False, help="AI 视频模型测评工具：批量生成、盲评打分、Elo 排名、报告输出。")
 console = Console()

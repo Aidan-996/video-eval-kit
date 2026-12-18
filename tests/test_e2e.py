@@ -11,7 +11,7 @@ from video_eval.config import load_config
 from video_eval.judges import frames as frames_mod
 from video_eval.judges.frames import MediaToolMissingError
 from video_eval.report import render_html, render_markdown
-from video_eval.runner import build_report, run_generation, run_pairwise, run_scoring, write_rank_report
+from video_eval.runner import run_generation, run_pairwise, run_scoring, write_rank_report
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -90,7 +90,6 @@ def test_scoring_preflight_fails_when_ffmpeg_missing(tmp_path, monkeypatch):
     mp4 = out / "videos" / "mock-alpha" / "p001.mp4"
     mp4.parent.mkdir(parents=True, exist_ok=True)
     mp4.write_bytes(b"fake")
-    prompt = "A bartender pours a bright blue cocktail"
     # pull real prompt text so the prompt_id matches
     prompts = {p.id: p for p in __import__("video_eval.runner", fromlist=["load_prompts"]).load_prompts(cfg.prompts_path)}
     rp = prompts["p001"]
