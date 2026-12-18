@@ -14,6 +14,7 @@ class ScoreResult:
     overall: float | None
     rationale: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+    repeat_scores: list[dict[str, float | None]] = field(default_factory=list)
 
 
 @dataclass

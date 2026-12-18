@@ -61,6 +61,11 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `judge.frames` | 每条视频抽多少帧拼图送裁判 |
 | `judge.repeats` | 每条视频/每次对比调用裁判的次数；点式取均分，两两取多数票（并列算平局） |
 | `judge.price_per_call` | 可选，每次裁判调用的预估单价（USD），用于 `--dry-run` |
+| `judge.input_mode` | `frames`（默认，抽帧拼图）或 `video`（把视频本身以 data URI 发给支持视频输入的裁判） |
+| `judge.video_part_type` | `input_mode=video` 时 content part 的类型名，默认 `video_url` |
+| `judge.max_video_mb` | `input_mode=video` 时单文件大小上限（默认 20MB） |
+| `judge.transcribe_audio` | 是否调用 OpenAI 兼容 `/audio/transcriptions` 转写音轨并把文本提供给裁判 |
+| `judge.audio_model` / `judge.audio_base_url` | 转写模型（默认 `whisper-1`）与端点（默认复用 `base_url`） |
 | `run.pairwise_max_pairs_per_prompt` | 每条提示词最多对比多少对模型 |
 | `run.max_score_calls` / `run.max_battle_calls` | 可选，单次 `score` / `battle` 的裁判调用上限，命令行 `--max-calls` 可覆盖 |
 | `run.elo_anchor` | 固定 1000 分的锚点模型名；为空则所有模型均值为 1000 |
@@ -75,6 +80,9 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `response_mode` | `json`（默认）或 `binary`（接口直接返回视频字节） |
 | `result_encoding` / `poll.video_encoding` | `url`（默认）或 `base64`（响应字段里是 base64 / data URI 视频） |
 | `download_headers` | 下载视频 URL 时附带的请求头（部分 CDN 需要鉴权） |
+| `callback_url` | 暴露给模板 `{{callback_url}}` 的回调地址 |
+| `poll.mode` | `poll`（默认轮询）或 `sse`（按 `text/event-stream` 读取状态事件） |
+| `poll.cancel_url` | 可选取消接口（`{{id}}` 模板），超时或任务失败时尽力调用 |
 | `body_format: multipart` + `files` | 以 multipart 表单上传本地文件（如首帧图），字段名 → 文件路径（相对配置文件目录） |
 | `provider` | 厂商/渠道标识，用于按 provider 限流；默认用模型名 |
 | `run.provider_concurrency` | 按 provider 设置并发上限的映射，例如 `{openai: 2, kling: 1}` |
@@ -114,7 +122,16 @@ prompts/prompts.jsonl    # 100 条提示词，10 个 use_case × 10 个 capabili
 tests/                   # 离线 pytest
 ```
 
-报告除整体 Elo 与点式总分外，还会按 `use_case` / `capability` 分组给出盲测 Elo 与加权总分（数据不足的分组自动跳过），并在探针表中记录每个模型的平均生成耗时。
+报告除整体 Elo 与点式总分外，还会按 `use_case` / `capability` 分组给出盲测 Elo 与加权总分（数据不足的分组自动跳过），并在探针表中记录每个模型的平均生成耗时；同时输出**显著性检验**（Elo 差异与点式加权分差异的 bootstrap 配对差、P(A>B)）与**裁判一致性**（重复采样标准差、多数一致率）。
+
+人工盲测投票界面：
+
+```bash
+video-eval serve -c config.yaml --port 8000
+# 浏览器打开 http://127.0.0.1:8000，对同一提示词的两个视频盲投 A/B/平局/跳过
+```
+
+投票会以 `source: human` 写入 `votes.jsonl`，与自动裁判投票共用同一套 Elo 拟合与报告。
 
 ## 输出产物
 

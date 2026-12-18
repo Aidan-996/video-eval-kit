@@ -7,7 +7,15 @@ import time
 from typing import Any
 
 from .render_md import PAIRWISE_HEADERS, PROBE_HEADERS
-from .report_tables import group_tables, pairwise_group_tables, pairwise_table, pointwise_table, probe_table
+from .report_tables import (
+    group_tables,
+    pairwise_group_tables,
+    pairwise_table,
+    pointwise_table,
+    probe_table,
+    reliability_text,
+    sig_table,
+)
 
 CSS = """
 body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:2rem auto;max-width:1100px;padding:0 1rem;color:#1f2328}
@@ -42,6 +50,23 @@ def render_html(report: dict[str, Any]) -> str:
     parts.append(html_table(PROBE_HEADERS, probe_table(report.get("probes", []))))
     _html_groups(parts, report)
     _html_pairwise_groups(parts, report)
+    parts.append("<h2>四、显著性检验（bootstrap 配对差）</h2>")
+    parts.append("<h3>两两盲测 Elo 差异</h3>")
+    parts.append(
+        html_table(
+            ["模型 A", "模型 B", "ΔElo", "95% CI", "P(A>B)", "显著"],
+            sig_table(report.get("pairwise_significance") or [], digits=1),
+        )
+    )
+    parts.append("<h3>点式加权分差异</h3>")
+    parts.append(
+        html_table(
+            ["模型 A", "模型 B", "Δ加权分", "95% CI", "P(A>B)", "显著"],
+            sig_table(report.get("pointwise_significance") or [], digits=2),
+        )
+    )
+    parts.append("<h2>五、裁判一致性</h2>")
+    parts.append(f"<p class='note'>{html.escape(reliability_text(report.get('reliability') or {}))}</p>")
     body = "".join(parts)
     return f"<!doctype html><html lang='zh'><head><meta charset='utf-8'><title>视频模型测评排行榜</title><style>{CSS}</style></head><body>{body}</body></html>"
 

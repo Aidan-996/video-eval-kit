@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>视频盲测投票</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:1.5rem auto;max-width:1100px;padding:0 1rem;color:#1f2328}
+h1{font-size:1.4rem} .prompt{background:#f6f8fa;border:1px solid #d0d7de;border-radius:8px;padding:.8rem;margin:1rem 0}
+.videos{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+.video-box{border:1px solid #d0d7de;border-radius:8px;padding:.5rem;text-align:center}
+video{width:100%;border-radius:6px;background:#000}
+.actions{display:flex;gap:.8rem;justify-content:center;margin:1.2rem 0}
+button{font-size:1rem;padding:.6rem 1.2rem;border-radius:8px;border:1px solid #d0d7de;background:#f6f8fa;cursor:pointer}
+button:hover{background:#eaeef2}
+.msg{color:#57606a;text-align:center;min-height:1.2rem}
+</style>
+</head>
+<body>
+<h1>视频盲测投票</h1>
+<div class="prompt" id="prompt">加载中...</div>
+<div class="videos">
+  <div class="video-box"><div>Video A</div><video id="va" controls autoplay muted loop></video></div>
+  <div class="video-box"><div>Video B</div><video id="vb" controls autoplay muted loop></video></div>
+</div>
+<div class="actions">
+  <button onclick="vote('A')">A 更好</button>
+  <button onclick="vote('B')">B 更好</button>
+  <button onclick="vote('tie')">平局</button>
+  <button onclick="vote('skip')">跳过 / 下一题</button>
+</div>
+<div class="msg" id="msg"></div>
+<script>
+let pairId = null;
+async function nextPair() {
+  const r = await fetch('/api/pair');
+  const d = await r.json();
+  if (d.done) { document.getElementById('prompt').textContent = '没有更多待投票对局'; pairId = null; return; }
+  pairId = d.pair_id;
+  document.getElementById('prompt').textContent = d.prompt;
+  document.getElementById('va').src = d.a_url;
+  document.getElementById('vb').src = d.b_url;
+  document.getElementById('msg').textContent = '';
+}
+async function vote(winner) {
+  if (!pairId) return;
+  await fetch('/api/vote', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({pair_id: pairId, winner})});
+  document.getElementById('msg').textContent = '已记录';
+  await nextPair();
+}
+nextPair();
+</script>
+</body>
+</html>

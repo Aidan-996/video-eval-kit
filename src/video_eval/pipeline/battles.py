@@ -150,6 +150,7 @@ async def _battle_one(cfg, judge, gens, p: Prompt, ma: str, mb: str, swap: bool,
             "winner": outcome,
             "presentation": {"first": first_model, "second": second_model},
             "fingerprint": score_fingerprint(p.prompt, cfg),
+            "repeat_winners": res.raw.get("winners") if isinstance(res.raw, dict) else None,
             "rationale": res.rationale,
             "ts": time.time(),
         }

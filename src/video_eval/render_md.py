@@ -5,7 +5,15 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .report_tables import group_tables, pairwise_group_tables, pairwise_table, pointwise_table, probe_table
+from .report_tables import (
+    group_tables,
+    pairwise_group_tables,
+    pairwise_table,
+    pointwise_table,
+    probe_table,
+    reliability_text,
+    sig_table,
+)
 
 PAIRWISE_HEADERS = ["排名", "模型", "Elo [95% CI]", "排名区间", "胜/负/平"]
 PROBE_HEADERS = ["模型", "成功", "失败", "平均时长(s)", "平均宽度(px)", "有音轨占比", "黑帧占比", "冻结帧占比", "平均生成耗时(s)"]
@@ -35,7 +43,28 @@ def render_markdown(report: dict[str, Any]) -> str:
     parts.append(md_table(PROBE_HEADERS, probe_table(report.get("probes", []))))
     _md_groups(parts, report)
     _md_pairwise_groups(parts, report)
+    _md_significance(parts, report)
+    parts.append("\n## 五、裁判一致性\n")
+    parts.append(reliability_text(report.get("reliability") or {}) + "\n")
     return "\n".join(parts)
+
+
+def _md_significance(parts: list[str], report: dict[str, Any]) -> None:
+    parts.append("\n## 四、显著性检验（bootstrap 配对差）\n")
+    parts.append("### 两两盲测 Elo 差异\n")
+    parts.append(
+        md_table(
+            ["模型 A", "模型 B", "ΔElo", "95% CI", "P(A>B)", "显著"],
+            sig_table(report.get("pairwise_significance") or [], digits=1),
+        )
+    )
+    parts.append("### 点式加权分差异\n")
+    parts.append(
+        md_table(
+            ["模型 A", "模型 B", "Δ加权分", "95% CI", "P(A>B)", "显著"],
+            sig_table(report.get("pointwise_significance") or [], digits=2),
+        )
+    )
 
 
 def _md_pairwise(parts: list[str], report: dict[str, Any]) -> None:

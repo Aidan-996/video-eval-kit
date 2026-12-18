@@ -9,11 +9,13 @@ from typing import Any
 import httpx
 
 from ..http_retry import request_with_retry
+from .audio import transcribe_video
 from .base import Judge, PairwiseResult, ScoreResult
 from .frames import image_to_data_uri, montage_for
 from .json_parse import parse_json_object
 from .json_parse import to_float as _to_float
-from .scheme import AUDIO_DIMENSIONS, DIMENSIONS
+from .media_input import video_to_data_uri
+from .scheme import AUDIO_DIMENSIONS, DIMENSIONS, weighted_overall
 from .vlm_prompts import build_compare_prompt, build_score_prompt
 
 
@@ -50,25 +52,41 @@ class VLMJudge(Judge):
 
     async def score(self, video_path: Path, prompt: str, probe: dict[str, Any]) -> ScoreResult:
         cfg = self.cfg
-        montage = montage_for(video_path, cfg.frames, cfg.frame_width)
-        text = build_score_prompt(prompt, probe.get("duration"), bool(probe.get("has_audio")))
-        content: list[dict[str, Any]] = [
-            {"type": "text", "text": text},
-            {"type": "image_url", "image_url": {"url": image_to_data_uri(montage)}},
-        ]
-        samples = [await self._score_once(content) for _ in range(max(1, int(cfg.repeats)))]
-        return samples[0] if len(samples) == 1 else _merge_scores(samples)
+        has_audio = bool(probe.get("has_audio"))
+        transcript = None
+        allow_audio = cfg.input_mode == "video" and has_audio
+        if cfg.transcribe_audio and has_audio:
+            transcript = await transcribe_video(video_path, cfg)
+            allow_audio = allow_audio or bool(transcript)
+        text = build_score_prompt(prompt, probe.get("duration"), has_audio, transcript, allow_audio)
+        content = self._content_for_score(video_path, text)
+        samples = [await self._score_once(content, allow_audio) for _ in range(max(1, int(cfg.repeats)))]
+        repeat_scores = [s.scores for s in samples]
+        if len(samples) == 1:
+            return samples[0]
+        return _merge_scores(samples, repeat_scores)
 
-    async def _score_once(self, content: list[dict[str, Any]]) -> ScoreResult:
+    def _content_for_score(self, video_path: Path, text: str) -> list[dict[str, Any]]:
+        cfg = self.cfg
+        if cfg.input_mode == "video":
+            uri = video_to_data_uri(video_path, cfg.max_video_mb)
+            part = {"type": cfg.video_part_type, cfg.video_part_type: {"url": uri}}
+            return [{"type": "text", "text": text}, part]
+        montage = montage_for(video_path, cfg.frames, cfg.frame_width)
+        return [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image_to_data_uri(montage)}}]
+
+    async def _score_once(self, content: list[dict[str, Any]], allow_audio: bool) -> ScoreResult:
         obj = parse_json_object(await self._chat(content))
         raw_scores = obj.get("scores", {}) if isinstance(obj.get("scores"), dict) else {}
         scores: dict[str, float | None] = {}
         for k in DIMENSIONS:
-            # frame-only judge cannot evaluate audio: always null, never guessed
-            scores[k] = None if k in AUDIO_DIMENSIONS else _to_float(raw_scores.get(k))
+            if k in AUDIO_DIMENSIONS and not allow_audio:
+                scores[k] = None
+            else:
+                scores[k] = _to_float(raw_scores.get(k))
         return ScoreResult(
             scores=scores,
-            overall=_weighted(scores),
+            overall=weighted_overall(scores),
             rationale=str(obj.get("rationale", "")),
             raw=obj,
         )
@@ -82,13 +100,21 @@ class VLMJudge(Judge):
         probe_b: dict[str, Any] | None = None,
     ) -> PairwiseResult:
         cfg = self.cfg
-        ma = montage_for(video_a, cfg.frames, cfg.frame_width, label="Video A")
-        mb = montage_for(video_b, cfg.frames, cfg.frame_width, label="Video B")
-        content: list[dict[str, Any]] = [
-            {"type": "text", "text": build_compare_prompt(prompt)},
-            {"type": "image_url", "image_url": {"url": image_to_data_uri(ma)}},
-            {"type": "image_url", "image_url": {"url": image_to_data_uri(mb)}},
-        ]
+        text = build_compare_prompt(prompt)
+        if cfg.input_mode == "video":
+            content: list[dict[str, Any]] = [
+                {"type": "text", "text": text},
+                {"type": cfg.video_part_type, cfg.video_part_type: {"url": video_to_data_uri(video_a, cfg.max_video_mb)}},
+                {"type": cfg.video_part_type, cfg.video_part_type: {"url": video_to_data_uri(video_b, cfg.max_video_mb)}},
+            ]
+        else:
+            ma = montage_for(video_a, cfg.frames, cfg.frame_width, label="Video A")
+            mb = montage_for(video_b, cfg.frames, cfg.frame_width, label="Video B")
+            content = [
+                {"type": "text", "text": text},
+                {"type": "image_url", "image_url": {"url": image_to_data_uri(ma)}},
+                {"type": "image_url", "image_url": {"url": image_to_data_uri(mb)}},
+            ]
         results = [await self._compare_once(content) for _ in range(max(1, int(cfg.repeats)))]
         winners = [r.winner for r in results]
         final = winners[0] if len(winners) == 1 else _majority(winners)
@@ -112,16 +138,17 @@ class VLMJudge(Judge):
         return PairwiseResult(winner=winner, rationale=str(obj.get("rationale", "")), raw=obj)
 
 
-def _merge_scores(samples: list[ScoreResult]) -> ScoreResult:
+def _merge_scores(samples: list[ScoreResult], repeat_scores: list[dict[str, float | None]]) -> ScoreResult:
     merged: dict[str, float | None] = {}
     for k in DIMENSIONS:
         vals = [float(v) for s in samples if (v := s.scores.get(k)) is not None]
         merged[k] = round(sum(vals) / len(vals), 3) if vals else None
     return ScoreResult(
         scores=merged,
-        overall=_weighted(merged),
+        overall=weighted_overall(merged),
         rationale=" | ".join(s.rationale for s in samples if s.rationale),
         raw={"repeats": [s.raw for s in samples]},
+        repeat_scores=repeat_scores,
     )
 
 
@@ -132,15 +159,4 @@ def _majority(winners: list[str]) -> str:
     return leaders[0] if len(leaders) == 1 else "tie"
 
 
-def _weighted(scores: dict[str, float | None]) -> float | None:
-    total = 0.0
-    wsum = 0.0
-    for k, (_label, _desc, w) in DIMENSIONS.items():
-        v = scores.get(k)
-        if v is None:
-            continue
-        total += v * w
-        wsum += w
-    if wsum <= 0:
-        return None
-    return round(total / wsum, 3)
+_weighted = weighted_overall  # backward-compatible alias

@@ -36,6 +36,11 @@ class PollConfig(BaseModel):
     failed_values: list[str] = Field(default_factory=lambda: ["failed", "error", "cancelled"])
     video_url_path: str = "video_url"
     video_encoding: Literal["url", "base64"] = "url"
+    mode: Literal["poll", "sse"] = "poll"  # sse = stream text/event-stream updates
+    cancel_url: str | None = None  # best-effort cancel endpoint, {{id}} template
+    cancel_method: str = "POST"
+    cancel_headers: dict[str, str] = Field(default_factory=dict)
+    cancel_body: dict[str, Any] | None = None
     interval: float = 5.0
     timeout: float = 600.0
 
@@ -50,6 +55,7 @@ class ModelConfig(BaseModel):
     endpoint: str | None = None
     method: str = "POST"
     provider: str | None = None  # vendor/provider key used for concurrency limits (defaults to model name)
+    callback_url: str | None = None  # exposed to templates as {{callback_url}}
     params: dict[str, str] = Field(default_factory=dict)  # query string parameters
     headers: dict[str, str] = Field(default_factory=dict)
     body: dict[str, Any] = Field(default_factory=dict)
@@ -95,6 +101,12 @@ class JudgeConfig(BaseModel):
     repeats: int = 1  # number of independent judge samples per video/comparison
     max_concurrency: int | None = None  # optional cap on concurrent judge calls
     price_per_call: float | None = None  # optional USD per score/compare call, for cost estimates
+    input_mode: Literal["frames", "video"] = "frames"  # video = send the clip itself to the judge
+    video_part_type: str = "video_url"  # content part type used when input_mode=video
+    max_video_mb: float = 20.0
+    transcribe_audio: bool = False  # transcribe audio via OpenAI-compatible /audio/transcriptions
+    audio_model: str = "whisper-1"
+    audio_base_url: str | None = None  # defaults to base_url
 
     @field_validator("api_key")
     @classmethod

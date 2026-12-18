@@ -10,6 +10,8 @@ from ..config import Config
 from ..judges.scheme import DIMENSIONS
 from ..stats.aggregate import aggregate_by_group, aggregate_scores
 from ..stats.bradley_terry import fit_elo, is_connected
+from ..stats.reliability import build_reliability
+from ..stats.significance import pairwise_significance, pointwise_significance
 from .battles import _current_votes
 from .fingerprints import score_fingerprint
 from .probes_summary import probe_summary
@@ -69,6 +71,13 @@ def build_report(cfg: Config) -> dict[str, Any]:
         "pairwise": pairwise,
         "pairwise_by_use_case": _pairwise_groups(cfg, votes, "use_case"),
         "pairwise_by_capability": _pairwise_groups(cfg, votes, "capability"),
+        "pairwise_significance": pairwise_significance(
+            votes, anchor=cfg.run.elo_anchor, n_boot=cfg.run.n_boot, seed=cfg.run.seed
+        ),
+        "pointwise_significance": pointwise_significance(
+            score_records, models=model_names, n_boot=cfg.run.n_boot, seed=cfg.run.seed
+        ),
+        "reliability": build_reliability(score_records, votes),
         "pairwise_connected": is_connected(votes) if votes else None,
         "vote_count": len(votes),
         "score_count": len(score_records),

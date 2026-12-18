@@ -64,6 +64,21 @@ def weights() -> dict[str, float]:
     return {k: v[2] for k, v in DIMENSIONS.items()}
 
 
+def weighted_overall(scores: dict[str, float | None]) -> float | None:
+    """Weighted mean over non-null dimensions (weights renormalize)."""
+    total = 0.0
+    wsum = 0.0
+    for k, (_label, _desc, w) in DIMENSIONS.items():
+        v = scores.get(k)
+        if v is None:
+            continue
+        total += v * w
+        wsum += w
+    if wsum <= 0:
+        return None
+    return round(total / wsum, 3)
+
+
 def rubric_text() -> str:
     lines = []
     for key, (label, desc, w) in DIMENSIONS.items():

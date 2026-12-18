@@ -63,6 +63,15 @@ judge:
   max_retries: 2
   # 每条视频/每次对比独立调用裁判的次数；>1 时点式取均分、两两取多数票
   repeats: 1
+  # 裁判输入：frames（抽帧拼图）或 video（直接发送视频 data URI，需裁判模型支持视频输入）
+  input_mode: frames
+  # 输入为 video 时 content part 类型（如 video_url）
+  video_part_type: video_url
+  max_video_mb: 20
+  # 可选：调用 /audio/transcriptions 转写音轨并把文本提供给裁判（评对白/音画维度）
+  transcribe_audio: false
+  audio_model: whisper-1
+  audio_base_url: null
   # 可选：每次裁判调用单价（USD），仅用于 --dry-run 费用预估
   price_per_call: 0.01
   # 也可以指向本地/其他兼容服务，例如：

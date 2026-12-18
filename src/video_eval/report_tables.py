@@ -75,3 +75,27 @@ def group_tables(groups: dict[str, list[dict[str, Any]]]) -> list[tuple[str, lis
 
 def pairwise_group_tables(groups: dict[str, list[dict[str, Any]]]) -> list[tuple[str, list[list[str]]]]:
     return [(name, pairwise_table(rows)) for name, rows in groups.items() if rows]
+
+
+def sig_table(rows: list[dict[str, Any]], digits: int = 1) -> list[list[str]]:
+    return [
+        [
+            r["model_a"],
+            r["model_b"],
+            fmt(r["diff"], digits),
+            f"[{fmt(r['ci_low'], digits)}, {fmt(r['ci_high'], digits)}]",
+            fmt(r["p_a_better"], 3),
+            "是" if r["significant"] else "否",
+        ]
+        for r in rows
+    ]
+
+
+def reliability_text(rel: dict[str, Any]) -> str:
+    pw = rel.get("pointwise", {})
+    bt = rel.get("pairwise", {})
+    return (
+        f"点式重复样本：{pw.get('videos_with_repeats', 0)} 条，平均总分标准差 "
+        f"{fmt(pw.get('avg_overall_std'), 3)}；两两重复样本：{bt.get('votes_with_repeats', 0)} 票，"
+        f"平均多数一致率 {fmt(bt.get('avg_majority_agreement'), 3)}"
+    )

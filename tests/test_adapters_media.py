@@ -298,6 +298,118 @@ def test_http_generic_multipart(tmp_path):
     assert b'filename="in.png"' in body and b"fake-image-bytes" in body
 
 
+def test_http_generic_sse_poll(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/videos":
+            return httpx.Response(200, json={"id": "j1"})
+        if request.url.path == "/events/j1":
+            body = (
+                b'data: {"status": "running"}\n\n'
+                b'data: {"status": "succeeded", "video_url": "https://x/v.mp4"}\n\n'
+            )
+            return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+        if request.url.path == "/v.mp4":
+            return httpx.Response(200, content=b"sse-video")
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/videos",
+        body={"prompt": "{{prompt}}"},
+        id_path="id",
+        poll=PollConfig(
+            url="https://api.test/events/{{id}}",
+            mode="sse",
+            status_path="status",
+            video_url_path="video_url",
+            timeout=5,
+        ),
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        res = await adapter.generate("hello", tmp_path, "p1", {})
+        await client.aclose()
+        return res
+
+    res = asyncio.run(go())
+    assert res.video_path.read_bytes() == b"sse-video"
+
+
+def test_http_generic_timeout_cancels_job(tmp_path):
+    called = {"cancel": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/videos":
+            return httpx.Response(200, json={"id": "j1"})
+        if request.url.path == "/cancel/j1":
+            called["cancel"] += 1
+            return httpx.Response(200, json={"ok": True})
+        if request.url.path == "/jobs/j1":
+            return httpx.Response(200, json={"status": "running"})
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/videos",
+        body={"prompt": "{{prompt}}"},
+        id_path="id",
+        poll=PollConfig(
+            url="https://api.test/jobs/{{id}}",
+            cancel_url="https://api.test/cancel/{{id}}",
+            cancel_method="DELETE",
+            status_path="status",
+            video_url_path="video_url",
+            interval=0.01,
+            timeout=0.05,
+        ),
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        try:
+            await adapter.generate("hello", tmp_path, "p1", {})
+        finally:
+            await client.aclose()
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(go())
+    assert called["cancel"] == 1
+
+
+def test_callback_url_template(tmp_path):
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/gen":
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"data": {"url": "https://x/v.mp4"}})
+        return httpx.Response(200, content=b"vid")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = ModelConfig(
+        name="m",
+        adapter="http_generic",
+        endpoint="https://api.test/gen",
+        callback_url="https://cb.test/hook",
+        body={"prompt": "{{prompt}}", "cb": "{{callback_url}}"},
+        result_path="data.url",
+    )
+    adapter = HttpGenericAdapter(cfg, client=client)
+
+    async def go():
+        res = await adapter.generate("hello", tmp_path, "p1", {})
+        await client.aclose()
+        return res
+
+    asyncio.run(go())
+    assert seen["body"] == {"prompt": "hello", "cb": "https://cb.test/hook"}
+
+
 def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(frames_mod, "_FFMPEG", None)
     mp4 = tmp_path / "v.mp4"

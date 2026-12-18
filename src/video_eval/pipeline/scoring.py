@@ -116,6 +116,7 @@ async def _score_one(cfg, judge, gen: Generation, pr: Prompt, paths, summary) ->
             "fingerprint": score_fingerprint(gen.prompt, cfg),
             "scores": res.scores,
             "overall": res.overall,
+            "repeat_scores": res.repeat_scores,
             "rationale": res.rationale,
             "raw": res.raw,
         }

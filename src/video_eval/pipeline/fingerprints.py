@@ -34,6 +34,7 @@ def adapter_fingerprint(model_cfg: Any) -> str:
         "adapter": model_cfg.adapter,
         "endpoint": model_cfg.endpoint,
         "method": model_cfg.method,
+        "callback_url": model_cfg.callback_url,
         "params": model_cfg.params,
         "headers": model_cfg.headers,
         "body": model_cfg.body,
@@ -60,6 +61,11 @@ def judge_fingerprint(cfg: Config) -> str:
             "frame_width": j.frame_width,
             "temperature": j.temperature,
             "repeats": j.repeats,
+            "input_mode": j.input_mode,
+            "video_part_type": j.video_part_type,
+            "transcribe_audio": j.transcribe_audio,
+            "audio_model": j.audio_model,
+            "audio_base_url": j.audio_base_url,
         }
     )
 

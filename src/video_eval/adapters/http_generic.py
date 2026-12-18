@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +10,7 @@ import httpx
 from ..config import ModelConfig
 from ..http_retry import request_with_retry
 from .base import GenerationResult, ModelAdapter
+from .polling import wait_for_result
 from .templates import MISSING, decode_base64_video, dig, render_template
 
 _MISSING = MISSING
@@ -37,7 +36,7 @@ class HttpGenericAdapter(ModelAdapter):
 
     async def generate(self, prompt: str, out_dir: Path, stem: str, params: dict[str, Any]) -> GenerationResult:
         cfg: ModelConfig = self.cfg
-        ctx = {"prompt": prompt}
+        ctx = {"prompt": prompt, "callback_url": cfg.callback_url or ""}
         headers = render_template(cfg.headers, ctx)
         body = render_template(cfg.body, ctx)
         qparams = render_template(cfg.params, ctx) if cfg.params else None
@@ -46,7 +45,6 @@ class HttpGenericAdapter(ModelAdapter):
             raise RuntimeError(f"model '{cfg.name}' has no endpoint configured")
 
         resp = await self._create_request(cfg, endpoint, headers, qparams, body)
-
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"{stem}.mp4"
         if cfg.response_mode == "binary":
@@ -64,7 +62,7 @@ class HttpGenericAdapter(ModelAdapter):
             if raw_id is _MISSING:
                 raise RuntimeError(f"id_path '{cfg.id_path}' not found in response: {data}")
             job_id = str(raw_id)
-            value, encoding = await self._poll(job_id)
+            value, encoding = await wait_for_result(self._client, cfg, job_id, self._timeout)
 
         if encoding == "base64":
             out_path.write_bytes(decode_base64_video(value))
@@ -95,42 +93,6 @@ class HttpGenericAdapter(ModelAdapter):
         if cfg.body_format == "form":
             return await request_with_retry(self._client, cfg.method, endpoint, data=body, **common)
         return await request_with_retry(self._client, cfg.method, endpoint, json=body, **common)
-
-    async def _poll(self, job_id: str) -> tuple[str, str]:
-        cfg: ModelConfig = self.cfg
-        poll = cfg.poll
-        assert poll is not None
-        ctx = {"id": job_id}
-        url = render_template(poll.url, ctx)
-        headers = render_template({**cfg.headers, **poll.headers}, ctx)
-        body = render_template(poll.body, ctx) if poll.body is not None else None
-        deadline = time.monotonic() + poll.timeout
-
-        while True:
-            remaining = max(1.0, deadline - time.monotonic())
-            resp = await request_with_retry(
-                self._client,
-                poll.method,
-                url,
-                headers=headers,
-                json=body,
-                timeout=min(self._timeout, remaining + 5.0),
-            )
-            data = resp.json()
-            status = dig(data, poll.status_path)
-            status_s = str(status).lower() if status is not _MISSING else ""
-            if status_s in {s.lower() for s in poll.done_values}:
-                video_value = dig(data, poll.video_url_path)
-                if video_value is _MISSING or not isinstance(video_value, str):
-                    raise RuntimeError(
-                        f"video_url_path '{poll.video_url_path}' not found in poll response: {data}"
-                    )
-                return video_value, poll.video_encoding
-            if status_s in {s.lower() for s in poll.failed_values}:
-                raise RuntimeError(f"generation job {job_id} failed: {data}")
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"polling job {job_id} timed out after {poll.timeout}s")
-            await asyncio.sleep(poll.interval)
 
     async def _download(self, url: str, out_path: Path) -> None:
         headers = self.cfg.download_headers or None
