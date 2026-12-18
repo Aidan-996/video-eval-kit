@@ -163,6 +163,37 @@ def test_adapter_fingerprint_changes_with_config():
     assert adapter_fingerprint(m1) != adapter_fingerprint(m2)
 
 
+def test_http_retry_honours_retry_after():
+    from video_eval.http_retry import parse_retry_after, request_with_retry
+
+    assert parse_retry_after("12") == 12.0
+    assert parse_retry_after(None) is None
+    assert parse_retry_after("not-a-date") is None
+
+    calls = {"n": 0}
+    slept: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "7"}, json={"error": "rate"})
+        return httpx.Response(200, json={"ok": True})
+
+    async def fake_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await request_with_retry(
+                client, "POST", "https://api.test/x", max_retries=2, sleep=fake_sleep, json={}
+            )
+
+    resp = asyncio.run(go())
+    assert resp.status_code == 200
+    assert calls["n"] == 2
+    assert slept == [7.0]
+
+
 def test_missing_ffmpeg_raises_instead_of_silent_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(frames_mod, "_FFMPEG", None)
     mp4 = tmp_path / "v.mp4"

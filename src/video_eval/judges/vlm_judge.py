@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from ..http_retry import request_with_retry
 from .base import Judge, PairwiseResult, ScoreResult
 from .frames import image_to_data_uri, montage_for
 from .scheme import AUDIO_DIMENSIONS, DIMENSIONS, rubric_text
@@ -92,17 +93,20 @@ class VLMJudge(Judge):
     async def _chat(self, content: list[dict[str, Any]]) -> str:
         cfg = self.cfg
         last_err: Exception | None = None
+        payload = {
+            "model": cfg.model,
+            "temperature": cfg.temperature,
+            "messages": [{"role": "user", "content": content}],
+        }
         for _ in range(cfg.max_retries + 1):
             try:
-                resp = await self._client.post(
+                resp = await request_with_retry(
+                    self._client,
+                    "POST",
                     "/chat/completions",
-                    json={
-                        "model": cfg.model,
-                        "temperature": cfg.temperature,
-                        "messages": [{"role": "user", "content": content}],
-                    },
+                    max_retries=cfg.max_retries,
+                    json=payload,
                 )
-                resp.raise_for_status()
                 data = resp.json()
                 return data["choices"][0]["message"]["content"]
             except (httpx.HTTPError, KeyError, IndexError, json.JSONDecodeError) as e:
@@ -136,22 +140,40 @@ class VLMJudge(Judge):
             {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": image_to_data_uri(montage)}},
         ]
-        reply = await self._chat(content)
-        obj = parse_json_object(reply)
-        raw_scores = obj.get("scores", {}) if isinstance(obj.get("scores"), dict) else {}
-        scores: dict[str, float | None] = {}
+        repeats = max(1, int(getattr(cfg, "repeats", 1)))
+        samples: list[ScoreResult] = []
+        for _ in range(repeats):
+            reply = await self._chat(content)
+            obj = parse_json_object(reply)
+            raw_scores = obj.get("scores", {}) if isinstance(obj.get("scores"), dict) else {}
+            scores: dict[str, float | None] = {}
+            for k in DIMENSIONS:
+                if k in AUDIO_DIMENSIONS:
+                    # frame-only judge cannot evaluate audio; always null so it is
+                    # excluded from weighted aggregation instead of guessed
+                    scores[k] = None
+                else:
+                    scores[k] = _to_float(raw_scores.get(k))
+            samples.append(
+                ScoreResult(
+                    scores=scores,
+                    overall=_weighted(scores),
+                    rationale=str(obj.get("rationale", "")),
+                    raw=obj,
+                )
+            )
+        if len(samples) == 1:
+            return samples[0]
+        merged: dict[str, float | None] = {}
         for k in DIMENSIONS:
-            if k in AUDIO_DIMENSIONS:
-                # frame-only judge cannot evaluate audio; always null so it is
-                # excluded from weighted aggregation instead of guessed
-                scores[k] = None
-            else:
-                scores[k] = _to_float(raw_scores.get(k))
+            vals = [s.scores[k] for s in samples if s.scores.get(k) is not None]
+            merged[k] = round(sum(vals) / len(vals), 3) if vals else None
+        rationale = " | ".join(s.rationale for s in samples if s.rationale)
         return ScoreResult(
-            scores=scores,
-            overall=_weighted(scores),
-            rationale=str(obj.get("rationale", "")),
-            raw=obj,
+            scores=merged,
+            overall=_weighted(merged),
+            rationale=rationale,
+            raw={"repeats": [s.raw for s in samples]},
         )
 
     async def compare(
@@ -179,18 +201,38 @@ class VLMJudge(Judge):
             {"type": "image_url", "image_url": {"url": image_to_data_uri(ma)}},
             {"type": "image_url", "image_url": {"url": image_to_data_uri(mb)}},
         ]
-        reply = await self._chat(content)
-        obj = parse_json_object(reply)
-        w = str(obj.get("winner", "")).strip().lower()
-        if w in {"a", "video a", "1"}:
-            winner = "A"
-        elif w in {"b", "video b", "2"}:
-            winner = "B"
-        elif w in {"tie", "draw", "equal", "相同", "平局"}:
-            winner = "tie"
+        repeats = max(1, int(getattr(cfg, "repeats", 1)))
+        winners: list[str] = []
+        raws: list[dict[str, Any]] = []
+        rationales: list[str] = []
+        for _ in range(repeats):
+            reply = await self._chat(content)
+            obj = parse_json_object(reply)
+            w = str(obj.get("winner", "")).strip().lower()
+            if w in {"a", "video a", "1"}:
+                winner = "A"
+            elif w in {"b", "video b", "2"}:
+                winner = "B"
+            elif w in {"tie", "draw", "equal", "相同", "平局"}:
+                winner = "tie"
+            else:
+                raise ValueError(f"unrecognized winner value: {obj.get('winner')!r}")
+            winners.append(winner)
+            raws.append(obj)
+            if obj.get("rationale"):
+                rationales.append(str(obj.get("rationale")))
+        if len(winners) == 1:
+            final = winners[0]
         else:
-            raise ValueError(f"unrecognized winner value: {obj.get('winner')!r}")
-        return PairwiseResult(winner=winner, rationale=str(obj.get("rationale", "")), raw=obj)
+            counts = {k: winners.count(k) for k in ("A", "B", "tie")}
+            top = max(counts.values())
+            leaders = [k for k, v in counts.items() if v == top]
+            final = leaders[0] if len(leaders) == 1 else "tie"
+        return PairwiseResult(
+            winner=final,
+            rationale=" | ".join(rationales),
+            raw={"repeats": raws, "winners": winners},
+        )
 
 
 def _weighted(scores: dict[str, float | None]) -> float | None:

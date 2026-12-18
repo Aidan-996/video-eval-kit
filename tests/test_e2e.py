@@ -120,6 +120,25 @@ def test_dry_run_and_max_calls_for_score_and_battle(tmp_path):
     assert b2["new_votes"] == 1 and b2["remaining"] == 5
 
 
+def test_plan_pairs_keeps_comparison_graph_connected():
+    from video_eval.runner import Prompt, _plan_pairs
+    from video_eval.stats.bradley_terry import is_connected
+
+    prompts = [Prompt(id=f"p{i}", prompt="x") for i in range(3)]
+    models = ["a", "b", "c", "d", "e"]
+    gens = {(m, p.id): object() for m in models for p in prompts}
+    pairs = _plan_pairs(prompts, models, gens, set(), [], max_pairs=2, seed=1)
+    assert len(pairs) == 6
+    votes = [{"model_a": a, "model_b": b, "winner": "A"} for _p, a, b, _s in pairs]
+    assert is_connected(votes)
+    # every chosen pair is canonical (sorted) and within quota
+    per_prompt: dict[str, int] = {}
+    for p, a, b, _s in pairs:
+        assert a < b
+        per_prompt[p.id] = per_prompt.get(p.id, 0) + 1
+    assert all(v <= 2 for v in per_prompt.values())
+
+
 def test_changing_judge_invalidates_cached_scores_and_votes(tmp_path):
     cfg = load_config(_write_cfg(tmp_path))
     asyncio.run(run_generation(cfg, limit=1))

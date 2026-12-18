@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from ..config import ModelConfig
+from ..http_retry import request_with_retry
 from .base import GenerationResult, ModelAdapter
 
 
@@ -91,10 +92,14 @@ class HttpGenericAdapter(ModelAdapter):
         headers = render_template(cfg.headers, ctx)
         body = render_template(cfg.body, ctx)
 
-        resp = await self._client.request(
-            cfg.method, cfg.endpoint, headers=headers, json=body, timeout=self._timeout
+        resp = await request_with_retry(
+            self._client,
+            cfg.method,
+            cfg.endpoint,
+            headers=headers,
+            json=body,
+            timeout=self._timeout,
         )
-        resp.raise_for_status()
         data = resp.json()
 
         if cfg.result_path:
@@ -127,14 +132,14 @@ class HttpGenericAdapter(ModelAdapter):
 
         while True:
             remaining = max(1.0, deadline - time.monotonic())
-            resp = await self._client.request(
+            resp = await request_with_retry(
+                self._client,
                 poll.method,
                 url,
                 headers=headers,
                 json=body,
                 timeout=min(self._timeout, remaining + 5.0),
             )
-            resp.raise_for_status()
             data = resp.json()
             status = dig(data, poll.status_path)
             status_s = str(status).lower() if status is not _MISSING else ""

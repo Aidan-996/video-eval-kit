@@ -59,6 +59,7 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `models[].price_per_minute` | 可选，仅用于 `--dry-run` 费用预估 |
 | `judge.type` | `vlm`（OpenAI 兼容 VLM）或 `mock` |
 | `judge.frames` | 每条视频抽多少帧拼图送裁判 |
+| `judge.repeats` | 每条视频/每次对比调用裁判的次数；点式取均分，两两取多数票（并列算平局） |
 | `judge.price_per_call` | 可选，每次裁判调用的预估单价（USD），用于 `--dry-run` |
 | `run.pairwise_max_pairs_per_prompt` | 每条提示词最多对比多少对模型 |
 | `run.max_score_calls` / `run.max_battle_calls` | 可选，单次 `score` / `battle` 的裁判调用上限，命令行 `--max-calls` 可覆盖 |
@@ -66,6 +67,10 @@ video-eval rank   -c config.yaml                    # 拟合 Elo + 输出报告
 | `run.n_boot` | bootstrap 次数（CI 与排名区间；按 prompt 做 cluster bootstrap） |
 
 > 缓存失效：生成缓存键包含适配器配置指纹（endpoint/body/headers/poll 等），评分与投票记录绑定“提示词文本 + 裁判配置”指纹；修改提示词、换裁判或改模型配置后会自动重新生成/评分，旧记录不会混入报告。
+>
+> 配对调度：`battle` 会优先选择能把模型对比图连通的对局（基于已有同指纹投票做并查集 + 生成森林），再随机填满每条提示词的配额；多模型时不会因为随机抽样导致对比图断裂。
+>
+> 限流重试：视频 API 与 VLM 裁判遇到 429/503 时会读取 `Retry-After` 等待后重试（HTTP 日期格式也支持），无该响应头时按指数退避。
 
 ## 目录结构
 

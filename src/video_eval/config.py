@@ -85,12 +85,20 @@ class JudgeConfig(BaseModel):
     temperature: float = 0.0
     timeout: float = 120.0
     max_retries: int = 2
+    repeats: int = 1  # number of independent judge samples per video/comparison
     price_per_call: float | None = None  # optional USD per score/compare call, for cost estimates
 
     @field_validator("api_key")
     @classmethod
     def _strip_key(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("repeats")
+    @classmethod
+    def _validate_repeats(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("judge.repeats must be >= 1")
+        return v
 
     @model_validator(mode="after")
     def _validate_vlm(self) -> "JudgeConfig":

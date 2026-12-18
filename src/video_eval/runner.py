@@ -97,6 +97,7 @@ def judge_fingerprint(cfg: Config) -> str:
             "frames": j.frames,
             "frame_width": j.frame_width,
             "temperature": j.temperature,
+            "repeats": j.repeats,
         }
     )
 
@@ -288,6 +289,84 @@ async def run_scoring(
 # --------------------------------------------------------------------------- #
 # 3. Pairwise battles -> votes
 # --------------------------------------------------------------------------- #
+def _plan_pairs(
+    prompts: list[Prompt],
+    model_names: list[str],
+    gens: dict[tuple[str, str], Generation],
+    seen: set[tuple[str, str, str]],
+    existing_votes: list[dict[str, Any]],
+    max_pairs: int,
+    seed: int,
+) -> list[tuple[Prompt, str, str, bool]]:
+    """Pick pairs per prompt, prioritising pairs that connect model components.
+
+    Existing comparisons (same fingerprint) union components first; a
+    spanning-forest pass then fills disconnected slots before random fill, so
+    the Elo comparison graph stays connected whenever the prompt/quotas allow.
+    """
+    parent = {m: m for m in model_names}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> bool:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return False
+        parent[rb] = ra
+        return True
+
+    for v in existing_votes:
+        a, b = v.get("model_a"), v.get("model_b")
+        if a in parent and b in parent:
+            union(a, b)
+
+    combos: dict[str, list[tuple[str, str]]] = {}
+    for p in prompts:
+        available = sorted(m for m in model_names if (m, p.id) in gens)
+        c = [(a, b) for i, a in enumerate(available) for b in available[i + 1 :]]
+        c = [pair for pair in c if (p.id, pair[0], pair[1]) not in seen]
+        rng = random.Random(f"{seed}|{p.id}")
+        rng.shuffle(c)
+        combos[p.id] = c
+
+    quota = {p.id: max(0, int(max_pairs)) for p in prompts}
+    chosen: dict[str, list[tuple[str, str]]] = {p.id: [] for p in prompts}
+    remaining = {pid: list(c) for pid, c in combos.items()}
+
+    # pass 1: greedily connect components across prompts
+    progress = True
+    while progress:
+        progress = False
+        for p in prompts:
+            if quota[p.id] <= 0 or not remaining[p.id]:
+                continue
+            for i, (a, b) in enumerate(remaining[p.id]):
+                if find(a) != find(b):
+                    union(a, b)
+                    chosen[p.id].append((a, b))
+                    remaining[p.id].pop(i)
+                    quota[p.id] -= 1
+                    progress = True
+                    break
+
+    # pass 2: fill remaining quotas with random (already shuffled) pairs
+    for p in prompts:
+        while quota[p.id] > 0 and remaining[p.id]:
+            chosen[p.id].append(remaining[p.id].pop(0))
+            quota[p.id] -= 1
+
+    rng_master = random.Random(seed)
+    pairs: list[tuple[Prompt, str, str, bool]] = []
+    for p in prompts:
+        for a, b in chosen[p.id]:
+            pairs.append((p, a, b, rng_master.random() < 0.5))
+    return pairs
+
+
 def load_votes(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -323,11 +402,10 @@ async def run_pairwise(
     }
 
     existing = load_votes(paths["votes"])
-    seen = {
-        (v["prompt_id"], v["model_a"], v["model_b"])
-        for v in existing
-        if v.get("fingerprint") == score_fingerprint(v.get("prompt", ""), cfg)
-    }
+    valid_existing = [
+        v for v in existing if v.get("fingerprint") == score_fingerprint(v.get("prompt", ""), cfg)
+    ]
+    seen = {(v["prompt_id"], v["model_a"], v["model_b"]) for v in valid_existing}
     summary["existing"] = len(existing)
 
     with Cache(paths["cache"]) as cache:
@@ -336,21 +414,15 @@ async def run_pairwise(
             if g.model in model_names and g.video_path and Path(g.video_path).exists():
                 gens[(g.model, g.prompt_id)] = g
 
-        pairs: list[tuple[Prompt, str, str, bool]] = []  # prompt, canonical model_a, model_b, swap_presentation
-        rng_master = random.Random(cfg.run.seed)
-        for p in prompts:
-            available = [m for m in model_names if (m, p.id) in gens]
-            combos = [(a, b) for i, a in enumerate(available) for b in available[i + 1 :]]
-            rng = random.Random(f"{cfg.run.seed}|{p.id}")
-            rng.shuffle(combos)
-            combos = combos[: cfg.run.pairwise_max_pairs_per_prompt]
-            for a, b in combos:
-                canonical = tuple(sorted((a, b)))
-                if (p.id, canonical[0], canonical[1]) in seen:
-                    continue
-                swap = rng_master.random() < 0.5
-                pairs.append((p, canonical[0], canonical[1], swap))
-
+        pairs = _plan_pairs(
+            prompts,
+            model_names,
+            gens,
+            seen,
+            valid_existing,
+            cfg.run.pairwise_max_pairs_per_prompt,
+            cfg.run.seed,
+        )
         summary["planned"] = len(pairs)
         if cfg.judge.price_per_call:
             summary["cost_estimate"] = round(float(cfg.judge.price_per_call) * len(pairs), 4)

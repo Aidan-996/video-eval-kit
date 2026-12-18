@@ -94,3 +94,47 @@ async def test_vlm_judge_marks_audio_dims_null(tmp_path):
     assert res.scores["dialogue_lipsync"] is None
     assert res.scores["physics"] == 8.0
     assert res.overall is not None
+
+
+async def test_vlm_judge_repeats_average_and_majority(tmp_path):
+    gif = tmp_path / "v.gif"
+    frames = [Image.new("RGB", (32, 18), (i * 40, 80, 120)) for i in range(4)]
+    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=100, loop=0)
+
+    judge = VLMJudge(JudgeConfig(type="vlm", api_key="test-key", frames=2, frame_width=64, repeats=2))
+    calls = {"n": 0}
+
+    async def fake_chat(content):
+        calls["n"] += 1
+        val = 6 if calls["n"] == 1 else 8
+        return json.dumps(
+            {
+                "scores": {k: val for k in (
+                    "physics", "composition", "anatomy", "lighting_material", "multi_scene",
+                    "camera_control", "text_rendering", "consistency", "audio_sync", "dialogue_lipsync",
+                )},
+                "rationale": f"r{calls['n']}",
+            }
+        )
+
+    judge._chat = fake_chat
+    try:
+        res = await judge.score(gif, "p", {"has_audio": False, "duration": 1.0})
+        assert res.scores["physics"] == 7.0
+        assert len(res.raw["repeats"]) == 2
+    finally:
+        await judge.aclose()
+
+    judge2 = VLMJudge(JudgeConfig(type="vlm", api_key="test-key", frames=2, frame_width=64, repeats=3))
+    winners = iter(["A", "B", "A"])
+
+    async def fake_compare_chat(content):
+        return json.dumps({"winner": next(winners), "rationale": "x"})
+
+    judge2._chat = fake_compare_chat
+    try:
+        pr = await judge2.compare(gif, gif, "p")
+        assert pr.winner == "A"
+        assert pr.raw["winners"] == ["A", "B", "A"]
+    finally:
+        await judge2.aclose()
